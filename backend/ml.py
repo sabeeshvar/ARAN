@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 import joblib
-import numpy as np
+import pandas as pd
 
 from backend.config import MODEL_PATH
 
@@ -26,9 +26,9 @@ def predict_risk(soil: float, rain: float, tilt: float, turb: float) -> tuple[st
     """Return the predicted risk label and its class probability."""
     artifact = _load_artifact()
     model = artifact["model"]
-    values = np.asarray([[soil, rain, tilt, turb]], dtype=float)
+    values = pd.DataFrame([[soil, rain, tilt, turb]], columns=FEATURES)
     probabilities = model.predict_proba(values)[0]
-    best_index = int(np.argmax(probabilities))
+    best_index = int(probabilities.argmax())
     return str(model.classes_[best_index]), float(probabilities[best_index])
 
 

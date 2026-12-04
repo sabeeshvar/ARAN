@@ -74,16 +74,24 @@
           <div class="status-footer"><span><span class="status-dot"></span> AUTOMATED CLASSIFICATION</span><span id="device-label">DEVICE —</span></div>
         </article>
 
-        <article class="card sensor-card">
-          <div class="card-heading"><span class="section-kicker">FIELD SENSORS</span><span class="live-tag"><span class="pulse-dot"></span> LIVE</span></div>
-          <div class="sensor-list">
-            <div class="sensor-row"><div class="sensor-symbol soil-symbol">◌</div><div class="sensor-info"><div class="sensor-title">Soil moisture <span>SOIL</span></div><div class="sensor-track"><span id="soil-bar" class="soil-fill"></span></div></div><div class="sensor-value"><strong id="soil-value">—</strong><small>%</small></div></div>
-            <div class="sensor-row"><div class="sensor-symbol rain-symbol">⌁</div><div class="sensor-info"><div class="sensor-title">Rain intensity <span>RAIN</span></div><div class="sensor-track"><span id="rain-bar" class="rain-fill"></span></div></div><div class="sensor-value"><strong id="rain-value">—</strong><small>%</small></div></div>
-            <div class="sensor-row"><div class="sensor-symbol tilt-symbol">⌁</div><div class="sensor-info"><div class="sensor-title">Tilt change <span>TILT</span></div><div class="sensor-track"><span id="tilt-bar" class="tilt-fill"></span></div></div><div class="sensor-value"><strong id="tilt-value">—</strong><small>°</small></div></div>
-            <div class="sensor-row"><div class="sensor-symbol turb-symbol">◍</div><div class="sensor-info"><div class="sensor-title">Runoff turbidity <span>TURB</span></div><div class="sensor-track"><span id="turb-bar" class="turb-fill"></span></div></div><div class="sensor-value"><strong id="turb-value">—</strong><small>%</small></div></div>
-          </div>
-          <div class="sensor-foot"><span>ESP32 FIELD NODE</span><span class="online-text"><span class="status-dot"></span> ONLINE</span></div>
-        </article>
+        <div class="sensor-grid">
+          <article class="card sensor-card">
+            <div class="sensor-card-head"><div class="sensor-card-title"><div class="sensor-symbol soil-symbol">◌</div><div><span>SOIL</span><strong>Soil moisture</strong></div></div><div class="sensor-value"><strong id="soil-value">—</strong><small>%</small></div></div>
+            <div class="sensor-track"><span id="soil-bar" class="soil-fill"></span></div><div class="sensor-card-foot">ESP32 SENSOR <span class="status-dot"></span></div>
+          </article>
+          <article class="card sensor-card">
+            <div class="sensor-card-head"><div class="sensor-card-title"><div class="sensor-symbol rain-symbol">⌁</div><div><span>RAIN</span><strong>Rain intensity</strong></div></div><div class="sensor-value"><strong id="rain-value">—</strong><small>%</small></div></div>
+            <div class="sensor-track"><span id="rain-bar" class="rain-fill"></span></div><div class="sensor-card-foot">ESP32 SENSOR <span class="status-dot"></span></div>
+          </article>
+          <article class="card sensor-card">
+            <div class="sensor-card-head"><div class="sensor-card-title"><div class="sensor-symbol tilt-symbol">⌁</div><div><span>TILT</span><strong>Tilt change</strong></div></div><div class="sensor-value"><strong id="tilt-value">—</strong><small>°</small></div></div>
+            <div class="sensor-track"><span id="tilt-bar" class="tilt-fill"></span></div><div class="sensor-card-foot">ESP32 SENSOR <span class="status-dot"></span></div>
+          </article>
+          <article class="card sensor-card">
+            <div class="sensor-card-head"><div class="sensor-card-title"><div class="sensor-symbol turb-symbol">◍</div><div><span>TURB</span><strong>Runoff turbidity</strong></div></div><div class="sensor-value"><strong id="turb-value">—</strong><small>%</small></div></div>
+            <div class="sensor-track"><span id="turb-bar" class="turb-fill"></span></div><div class="sensor-card-foot">ESP32 SENSOR <span class="status-dot"></span></div>
+          </article>
+        </div>
 
         <article class="card chart-card">
           <div class="card-heading chart-heading"><div><span class="section-kicker">SENSOR TRENDS</span><h2>Live conditions</h2></div><div class="chart-legend"><span><i class="legend-soil"></i> Soil</span><span><i class="legend-rain"></i> Rain</span><span><i class="legend-turb"></i> Turbidity</span></div></div>

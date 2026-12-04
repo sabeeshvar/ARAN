@@ -1,8 +1,13 @@
 """Pydantic request and response models for the REST API."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    """SQLite stores datetimes without tzinfo; expose those values as UTC."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 class ReadingCreate(BaseModel):
@@ -27,6 +32,11 @@ class ReadingResponse(BaseModel):
     confidence: float
     alert_id: int | None = None
 
+    @field_validator("timestamp")
+    @classmethod
+    def timestamp_is_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)
+
 
 class AlertResponse(BaseModel):
     id: int
@@ -36,3 +46,8 @@ class AlertResponse(BaseModel):
     acknowledged: bool
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("timestamp")
+    @classmethod
+    def timestamp_is_utc(cls, value: datetime) -> datetime:
+        return _ensure_utc(value)
