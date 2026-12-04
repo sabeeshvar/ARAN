@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7f4">
+  <title>ARAN — Sensor history</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-page="history">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="ARAN dashboard home"><span class="brand-mark">A<span>+</span></span><span class="brand-copy"><strong>ARAN</strong><small>LANDSLIDE WATCH</small></span></a>
+      <div class="side-label">MONITORING</div>
+      <nav class="side-nav" aria-label="Main navigation">
+        <a class="nav-link" href="/"><span class="nav-icon">◉</span> Overview</a>
+        <a class="nav-link active" href="/history"><span class="nav-icon">▤</span> Sensor history</a>
+      </nav>
+      <div class="sidebar-bottom"><div class="connection-card"><span class="pulse-dot"></span><span><strong>System status</strong><small id="connection-label">Checking connection</small></span></div><div class="sidebar-foot">FIELD UNIT · ESP32<br><span>ARAN MINI PROJECT</span></div></div>
+    </aside>
+    <main class="main-content">
+      <header class="topbar"><div class="mobile-brand"><span class="brand-mark">A<span>+</span></span><strong>ARAN</strong></div><div class="breadcrumb">Monitoring <span>/</span> <strong>Sensor history</strong></div><div class="top-actions"><div class="live-pill"><span class="pulse-dot"></span> LIVE</div><button class="icon-button" id="theme-toggle" aria-label="Toggle dark mode" title="Toggle dark mode">☾</button><div class="avatar">AR</div></div></header>
+      <section class="page-heading history-heading"><div><div class="eyebrow"><span class="eyebrow-line"></span> FIELD DATA ARCHIVE</div><h1>Sensor <span>history.</span></h1><p>Explore past readings, model predictions, and field alerts.</p></div><a class="button button-primary export-button" id="export-link" href="/api/export.csv"><span>↓</span> Export CSV</a></section>
+      <section class="card history-chart-card"><div class="card-heading chart-heading"><div><span class="section-kicker">SENSOR TRENDS</span><h2>Reading timeline</h2></div><div class="chart-legend"><span><i class="legend-soil"></i> Soil</span><span><i class="legend-rain"></i> Rain</span><span><i class="legend-turb"></i> Turbidity</span></div></div><div class="history-chart-wrap"><canvas id="history-chart" aria-label="Historical sensor readings"></canvas></div></section>
+      <section class="card table-card">
+        <div class="card-heading table-heading"><div><span class="section-kicker">READING LOG</span><h2>All observations <span id="reading-count" class="count-pill">0</span></h2></div><div class="date-filters"><label>FROM<input id="date-from" type="date"></label><label>TO<input id="date-to" type="date"></label><button class="button button-primary filter-button" id="apply-filter">Apply</button><button class="button button-quiet clear-button" id="clear-filter">Clear</button></div></div>
+        <div class="table-scroll"><table><thead><tr><th>TIMESTAMP</th><th>DEVICE</th><th>SOIL</th><th>RAIN</th><th>TILT</th><th>TURBIDITY</th><th>RISK PREDICTION</th><th>CONFIDENCE</th></tr></thead><tbody id="history-rows"><tr><td class="table-message" colspan="8">Loading readings…</td></tr></tbody></table></div>
+        <div class="table-footer"><span id="table-status">Showing latest observations</span><span>Times shown in your local timezone</span></div>
+      </section>
+      <section class="card history-alert-card"><div class="card-heading"><div><span class="section-kicker">SAFETY LOG</span><h2>Recent alerts</h2></div><span class="history-note">DANGER classifications</span></div><div id="history-alerts" class="alert-log"><div class="empty-state"><span>✓</span><strong>No alerts recorded</strong><small>Danger alerts will be recorded here.</small></div></div></section>
+      <footer class="page-footer"><span>ARAN · IoT-BASED LANDSLIDE MONITORING</span><span>EARLY DETECTION. SAFER COMMUNITIES.</span></footer>
+    </main>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+"""SQLAlchemy engine, session factory, and request-scoped database dependency."""
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import declarative_base, sessionmaker
+
+from backend.config import DATABASE_URL
+
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+Base = declarative_base()
+
+
+def get_db():
+    """Provide one database session for the duration of a request."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
