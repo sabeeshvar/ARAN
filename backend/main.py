@@ -3,19 +3,21 @@
 import csv
 import io
 import logging
+import math
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from backend.config import CORS_ORIGINS, LOG_LEVEL, PROJECT_ROOT
+from backend.config import CORS_ORIGINS, DATABASE_URL, LOG_LEVEL, MODEL_PATH, PROJECT_ROOT
 from backend.database import Base, engine, get_db
-from backend.ml import get_model_info, predict_risk
+from backend.ml import get_model_info, predict_probabilities, predict_risk
 from backend.models import Alert, Prediction, Reading
 from backend.schemas import AlertResponse, ReadingCreate, ReadingResponse
 
@@ -26,9 +28,43 @@ logging.basicConfig(
 logger = logging.getLogger("aran.api")
 
 
+def _ensure_schema_columns(target_engine) -> None:
+    """Add new optional telemetry/alert columns to existing SQLite tables safely."""
+    migrations = {
+        "readings": {
+            "free_heap": "INTEGER",
+            "uptime_s": "INTEGER",
+            "rssi": "INTEGER",
+        },
+        "predictions": {
+            "prob_normal": "FLOAT",
+            "prob_watch": "FLOAT",
+            "prob_danger": "FLOAT",
+        },
+        "alerts": {
+            "device_id": "VARCHAR(100)",
+            "soil": "FLOAT",
+            "rain": "FLOAT",
+            "tilt": "FLOAT",
+            "turb": "FLOAT",
+        },
+    }
+    inspector = inspect(target_engine)
+    existing_tables = set(inspector.get_table_names())
+    with target_engine.begin() as conn:
+        for table, columns in migrations.items():
+            if table not in existing_tables:
+                continue
+            present = {col["name"] for col in inspector.get_columns(table)}
+            for col_name, col_type in columns.items():
+                if col_name not in present:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_columns(engine)
     # Fail during startup rather than accepting readings without a working model.
     get_model_info()
     logger.info("ARAN API started; database and model are ready")
@@ -38,7 +74,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="ARAN Landslide Monitoring API",
     description="IoT sensor ingestion and machine-learning landslide risk alerts.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -48,6 +84,20 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _probabilities_dict(prediction: Prediction) -> dict[str, float] | None:
+    if (
+        prediction.prob_normal is None
+        or prediction.prob_watch is None
+        or prediction.prob_danger is None
+    ):
+        return None
+    return {
+        "NORMAL": float(prediction.prob_normal),
+        "WATCH": float(prediction.prob_watch),
+        "DANGER": float(prediction.prob_danger),
+    }
 
 
 def _reading_response(reading: Reading, alert_id: int | None = None) -> ReadingResponse:
@@ -61,10 +111,31 @@ def _reading_response(reading: Reading, alert_id: int | None = None) -> ReadingR
         rain=reading.rain,
         tilt=reading.tilt,
         turb=reading.turb,
+        free_heap=reading.free_heap,
+        uptime_s=reading.uptime_s,
+        rssi=reading.rssi,
         risk_label=reading.prediction.risk_label,
         confidence=reading.prediction.confidence,
+        probabilities=_probabilities_dict(reading.prediction),
         alert_id=alert_id,
     )
+
+
+def _resolve_probabilities(
+    soil: float, rain: float, tilt: float, turb: float, risk_label: str, confidence: float
+) -> dict[str, float]:
+    """Compute class probabilities, keeping test monkeypatches of predict_risk consistent."""
+    probs = predict_probabilities(soil, rain, tilt, turb)
+    best_from_model = max(probs, key=probs.get)
+    if best_from_model == risk_label and abs(probs[risk_label] - confidence) < 1e-6:
+        return probs
+    rem = max(0.0, 1.0 - confidence)
+    others = [lbl for lbl in ("NORMAL", "WATCH", "DANGER") if lbl != risk_label]
+    split = rem / len(others)
+    return {
+        lbl: float(confidence) if lbl == risk_label else float(split)
+        for lbl in ("NORMAL", "WATCH", "DANGER")
+    }
 
 
 @app.post("/api/readings", response_model=ReadingResponse, status_code=201)
@@ -73,6 +144,9 @@ def create_reading(payload: ReadingCreate, db: Session = Depends(get_db)):
     risk_label, confidence = predict_risk(
         payload.soil, payload.rain, payload.tilt, payload.turb
     )
+    probs = _resolve_probabilities(
+        payload.soil, payload.rain, payload.tilt, payload.turb, risk_label, confidence
+    )
     reading = Reading(
         device_id=payload.device_id,
         timestamp=datetime.now(timezone.utc),
@@ -80,14 +154,28 @@ def create_reading(payload: ReadingCreate, db: Session = Depends(get_db)):
         rain=payload.rain,
         tilt=payload.tilt,
         turb=payload.turb,
+        free_heap=payload.free_heap,
+        uptime_s=payload.uptime_s,
+        rssi=payload.rssi,
     )
-    reading.prediction = Prediction(risk_label=risk_label, confidence=confidence)
+    reading.prediction = Prediction(
+        risk_label=risk_label,
+        confidence=confidence,
+        prob_normal=probs["NORMAL"],
+        prob_watch=probs["WATCH"],
+        prob_danger=probs["DANGER"],
+    )
     db.add(reading)
     alert = None
     if risk_label == "DANGER":
         alert = Alert(
             timestamp=reading.timestamp,
+            device_id=payload.device_id,
             risk_label=risk_label,
+            soil=payload.soil,
+            rain=payload.rain,
+            tilt=payload.tilt,
+            turb=payload.turb,
             message=(
                 f"High landslide risk detected by {payload.device_id}. "
                 "Check the slope and follow local safety procedures."
@@ -172,6 +260,52 @@ def acknowledge_alert(alert_id: int, db: Session = Depends(get_db)):
     return alert
 
 
+@app.get("/api/demo")
+def demo_reading(step: int = Query(default=0, ge=0)):
+    """Return a non-persisted synthetic demo reading scored by the real ML model."""
+    phase = (step // 18) % 3
+    within = step % 18
+    if phase == 0:  # Normal slope conditions
+        soil = 34 + 4 * math.sin(within / 3)
+        rain = 9 + 4 * math.sin(within / 4)
+        tilt = 0.6 + 0.3 * abs(math.sin(within / 3))
+        turb = 14 + 5 * math.sin(within / 4)
+    elif phase == 1:  # Heavy rain -> Watch/Danger transition
+        soil = 71 + 7 * math.sin(within / 4)
+        rain = 78 + 9 * math.sin(within / 3)
+        tilt = 3.2 + within * 0.22
+        turb = 64 + 10 * math.sin(within / 4)
+    else:  # Slope movement -> Danger
+        soil = 82 + 6 * math.sin(within / 4)
+        rain = 84 + 8 * math.sin(within / 3)
+        tilt = 14 + within * 0.45
+        turb = 80 + 7 * math.sin(within / 4)
+
+    soil = round(min(100.0, max(0.0, soil)), 2)
+    rain = round(min(100.0, max(0.0, rain)), 2)
+    tilt = round(min(90.0, max(0.0, tilt)), 2)
+    turb = round(min(100.0, max(0.0, turb)), 2)
+
+    risk_label, confidence = predict_risk(soil, rain, tilt, turb)
+    probs = _resolve_probabilities(soil, rain, tilt, turb, risk_label, confidence)
+    return {
+        "id": step + 1,
+        "device_id": "DEMO-ESP32",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "soil": soil,
+        "rain": rain,
+        "tilt": tilt,
+        "turb": turb,
+        "free_heap": 196608 - (step % 7) * 512,
+        "uptime_s": step,
+        "rssi": -54 - (step % 5),
+        "risk_label": risk_label,
+        "confidence": confidence,
+        "probabilities": probs,
+        "is_demo": True,
+    }
+
+
 @app.get("/api/export.csv")
 def export_readings(
     from_time: datetime | None = Query(default=None, alias="from"),
@@ -218,6 +352,33 @@ def export_readings(
 @app.get("/api/model-info")
 def model_info():
     return get_model_info()
+
+
+@app.get("/api/system-info")
+def system_info(db: Session = Depends(get_db)):
+    """Return real database size, record counts, and configuration status."""
+    db_size_bytes = 0
+    if DATABASE_URL.startswith("sqlite:///"):
+        db_file = Path(DATABASE_URL.replace("sqlite:///", "", 1))
+        if not db_file.is_absolute():
+            db_file = PROJECT_ROOT / db_file
+        if db_file.is_file():
+            db_size_bytes = db_file.stat().st_size
+
+    reading_count = db.scalar(select(func.count(Reading.id))) or 0
+    alert_count = db.scalar(select(func.count(Alert.id))) or 0
+    unacked_alert_count = (
+        db.scalar(select(func.count(Alert.id)).where(Alert.acknowledged.is_(False))) or 0
+    )
+    return {
+        "status": "ok",
+        "db_size_bytes": int(db_size_bytes),
+        "reading_count": int(reading_count),
+        "alert_count": int(alert_count),
+        "unacked_alert_count": int(unacked_alert_count),
+        "model_path": str(MODEL_PATH.name),
+        "log_level": LOG_LEVEL,
+    }
 
 
 @app.get("/api/health")

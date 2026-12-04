@@ -1,22 +1,42 @@
-/* Dashboard behavior for the ARAN Control Room and Sensor History pages. */
+/**
+ * ARAN Control-Room & Sensor History Frontend Controller
+ * - Polls /api/health, /api/latest, /api/readings, /api/alerts, /api/model-info, /api/system-info
+ * - Supports Demo Mode (/api/demo), 5-second offline detection, live SVG trend chart,
+ *   multi-view console navigation, Web Audio buzzer with user-gesture unlock, and /history.
+ */
 "use strict";
 
 const API = "/api";
 const isHistoryPage = document.body.dataset.page === "history";
+const NODE_OFFLINE_SEC = 5;
+const THRESHOLDS = { soil: 70, rain: 50, tilt: 5, turb: 60 };
 const chartColors = { soil: "#58a77b", rain: "#72a8cf", turb: "#998ac1" };
 
+// Shared application state
 let historyChart = null;
 let alertMuted = localStorage.getItem("aran-alert-muted") === "true";
-let previousDangerAlertId = null;
-let unackedAlerts = [];
+let demoMode = false;
+let demoStep = 0;
+let demoHistory = [];
+let demoAlerts = [];
+let previousDangerKey = null;
 let modelInfoCache = null;
+let systemInfoCache = null;
+let latestReadingCache = null;
+let recentReadingsCache = [];
+let alertsCache = [];
+let activeView = "overview";
 let lampTestTimer = null;
 let isLampTesting = false;
 let bootPulseUntil = 0;
 let wiresLive = false;
-let sessionStartMs = Date.now();
-let lastSampleRateText = "WAITING";
 let wireAnimationHandle = null;
+let sharedAudioCtx = null;
+let audioUnlocked = false;
+
+/* ==========================================================================
+   UTILITY HELPERS
+   ========================================================================== */
 
 function localTime(value) {
   return new Date(value).toLocaleString([], {
@@ -38,11 +58,19 @@ function formatClock(value) {
 }
 
 function formatDuration(seconds) {
-  const s = Math.max(0, Math.floor(seconds));
+  if (seconds === null || seconds === undefined || Number.isNaN(Number(seconds))) return "--";
+  const s = Math.max(0, Math.floor(Number(seconds)));
   const hh = String(Math.floor(s / 3600)).padStart(2, "0");
   const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
   const ss = String(s % 60).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
+}
+
+function formatBytes(bytes) {
+  if (bytes === null || bytes === undefined) return "--";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function escapeHTML(value) {
@@ -64,31 +92,74 @@ async function fetchJSON(url, options) {
   return response.json();
 }
 
+/* ==========================================================================
+   THEME & AUDIO MANAGEMENT
+   ========================================================================== */
+
+function applyTheme() {
+  const theme = localStorage.getItem("aran-theme") || "light";
+  document.documentElement.dataset.theme = theme;
+  const crBtn = document.getElementById("theme-toggle-cr");
+  if (crBtn) crBtn.textContent = theme === "dark" ? "☾" : "☀";
+  const histBtn = document.getElementById("theme-toggle");
+  if (histBtn) histBtn.textContent = theme === "dark" ? "☀" : "☾";
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  localStorage.setItem("aran-theme", next);
+  applyTheme();
+  if (historyChart) {
+    const dark = next === "dark";
+    historyChart.options.scales.x.ticks.color = dark ? "#b6c4bc" : "#56615b";
+    historyChart.options.scales.y.ticks.color = dark ? "#b6c4bc" : "#56615b";
+    historyChart.options.scales.x.grid.color = dark ? "#324038" : "#dce3dc";
+    historyChart.options.scales.y.grid.color = dark ? "#324038" : "#dce3dc";
+    historyChart.update("none");
+  }
+}
+
+function setupAudioUnlock() {
+  const unlock = () => {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    audioUnlocked = true;
+    const stateEl = document.getElementById("sys-audio-state");
+    if (stateEl) stateEl.textContent = "AUDIO READY";
+  };
+  document.addEventListener("pointerdown", unlock, { once: true });
+  document.addEventListener("keydown", unlock, { once: true });
+}
+
 function playAlertTone() {
-  if (alertMuted) return;
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return;
+  if (alertMuted || !audioUnlocked || !sharedAudioCtx) return;
   try {
-    const context = new AudioCtx();
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
+    if (sharedAudioCtx.state === "suspended") return;
+    const now = sharedAudioCtx.currentTime;
+    const oscillator = sharedAudioCtx.createOscillator();
+    const gain = sharedAudioCtx.createGain();
     oscillator.type = "square";
-    oscillator.frequency.setValueAtTime(780, context.currentTime);
-    oscillator.frequency.setValueAtTime(580, context.currentTime + 0.16);
-    gain.gain.setValueAtTime(0.06, context.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.42);
+    oscillator.frequency.setValueAtTime(820, now);
+    oscillator.frequency.setValueAtTime(620, now + 0.14);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
     oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start();
-    oscillator.stop(context.currentTime + 0.42);
-    oscillator.onended = () => context.close();
+    gain.connect(sharedAudioCtx.destination);
+    oscillator.start(now);
+    oscillator.stop(now + 0.36);
   } catch (error) {
-    console.warn("Could not play alert buzzer:", error);
+    console.warn("Alert buzzer playback skipped:", error);
   }
 }
 
 /* ==========================================================================
-   CONTROL ROOM DASHBOARD LOGIC
+   GAUGES, BARS, AND STATUS INDICATORS
    ========================================================================== */
 
 function setTag(id, text, variant) {
@@ -98,25 +169,25 @@ function setTag(id, text, variant) {
   el.className = `cr-tag cr-tag-${variant}`;
 }
 
-function setMiniGauge(name, value, max, unit, hasData) {
+function setMiniGauge(name, value, max, unit, stateMode) {
+  const card = document.getElementById(`gauge-card-${name}`);
   const valEl = document.getElementById(`gauge-${name}-val`);
   const needleEl = document.getElementById(`needle-${name}`);
-  const arcEl = document.getElementById(`arc-${name}`);
-  if (!valEl || !needleEl || !arcEl) return;
+  if (!valEl || !needleEl) return;
 
-  if (!hasData || value === null || value === undefined) {
+  if (card) card.classList.toggle("is-offline", stateMode === "offline");
+
+  if (stateMode === "waiting" || value === null || value === undefined) {
     valEl.textContent = "NO DATA";
-    needleEl.setAttribute("transform", "rotate(-120 55 52)");
-    arcEl.setAttribute("stroke-dashoffset", "148");
+    needleEl.setAttribute("transform", "rotate(-120 55 50)");
     return;
   }
 
   const ratio = Math.min(1, Math.max(0, Number(value) / max));
   const angle = -120 + ratio * 240;
-  const formatted = name === "tilt" ? Number(value).toFixed(1) : Number(value).toFixed(0);
+  const formatted = name === "tilt" ? Number(value).toFixed(1) : Number(value).toFixed(1);
   valEl.textContent = `${formatted}${unit}`;
-  needleEl.setAttribute("transform", `rotate(${angle.toFixed(1)} 55 52)`);
-  arcEl.setAttribute("stroke-dashoffset", (148 * (1 - ratio)).toFixed(1));
+  needleEl.setAttribute("transform", `rotate(${angle.toFixed(1)} 55 50)`);
 }
 
 function setLedBar(containerId, countLit, mode) {
@@ -135,106 +206,203 @@ function setLedBar(containerId, countLit, mode) {
   });
 }
 
-function setRiskGauge(riskLabel, confidence, hasData) {
+function setRiskGauge(reading, nodeState) {
+  const panel = document.getElementById("panel-risk");
   const badge = document.getElementById("risk-badge");
   const confText = document.getElementById("risk-conf-text");
   const needle = document.getElementById("risk-needle");
   const devTag = document.getElementById("risk-device-tag");
   if (!badge || !confText || !needle) return;
 
-  if (!hasData) {
+  panel?.classList.remove("danger-blink");
+
+  if (nodeState === "waiting" || !reading) {
     badge.textContent = "WAITING";
     badge.className = "cr-risk-pill state-waiting";
     confText.textContent = "NO DATA";
-    needle.setAttribute("transform", "rotate(-85 110 118)");
+    needle.setAttribute("transform", "rotate(-85 110 116)");
     if (devTag) devTag.textContent = "NO DATA";
     return;
   }
 
-  const label = String(riskLabel || "NORMAL").toUpperCase();
+  if (nodeState === "offline") {
+    badge.textContent = "NODE OFFLINE";
+    badge.className = "cr-risk-pill state-offline";
+    confText.textContent = "STALE >5s";
+    needle.setAttribute("transform", "rotate(-85 110 116)");
+    if (devTag) devTag.textContent = reading.device_id;
+    return;
+  }
+
+  const label = String(reading.risk_label || "NORMAL").toUpperCase();
   const angle = label === "DANGER" ? 54 : label === "WATCH" ? 0 : -54;
   badge.textContent = label;
   badge.className = `cr-risk-pill state-${label.toLowerCase()}`;
-  confText.textContent = `${Math.round(Number(confidence) * 100)}% CONF`;
-  needle.setAttribute("transform", `rotate(${angle} 110 118)`);
+  confText.textContent = `${Math.round(Number(reading.confidence) * 100)}% CONF`;
+  needle.setAttribute("transform", `rotate(${angle} 110 116)`);
+  if (devTag) devTag.textContent = reading.device_id;
+  if (label === "DANGER") panel?.classList.add("danger-blink");
 }
 
 function computeSampleRate(readings) {
-  if (!Array.isArray(readings) || readings.length < 2) return "WAITING";
+  if (!Array.isArray(readings) || readings.length < 2) return "--";
   const sorted = [...readings].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
   const newest = new Date(sorted[0].timestamp).getTime();
   const oldest = new Date(sorted[sorted.length - 1].timestamp).getTime();
   const elapsedSec = (newest - oldest) / 1000;
-  if (elapsedSec <= 0) return "1.0 Hz";
+  if (elapsedSec <= 0) return "--";
   const hz = (sorted.length - 1) / elapsedSec;
-  return `${Math.min(10, Math.max(0.1, hz)).toFixed(1)} Hz`;
+  return `${Math.min(20, Math.max(0.05, hz)).toFixed(1)} Hz`;
 }
 
-function renderTopologyNodes(reading, isFresh) {
+/* ==========================================================================
+   TOPOLOGY DIAGRAM, WIRES, AND LIVE 60-READING TREND CHART
+   ========================================================================== */
+
+function renderTopologyNodes(reading, nodeState) {
   const stage = document.getElementById("topology-stage");
   const topoTag = document.getElementById("topo-state-tag");
   const hubDev = document.getElementById("hub-device-id");
   const txLed = document.getElementById("hub-led-tx");
   const mlLed = document.getElementById("hub-led-ml");
 
-  if (!reading) {
-    wiresLive = false;
-    stage?.classList.remove("is-live");
+  const isOnline = nodeState === "online";
+  const isOffline = nodeState === "offline";
+  wiresLive = isOnline || Date.now() < bootPulseUntil;
+  stage?.classList.toggle("is-live", wiresLive);
+
+  if (nodeState === "waiting" || !reading) {
     if (topoTag) topoTag.textContent = "WAITING FOR LINK";
     if (hubDev) hubDev.textContent = "WAITING";
     txLed?.classList.remove("on");
     mlLed?.classList.remove("on");
-    [
-      ["tilt", "NO DATA", "WAITING"],
-      ["soil", "NO DATA", "WAITING"],
-      ["rain", "NO DATA", "WAITING"],
-      ["turb", "NO DATA", "WAITING"],
-    ].forEach(([key, val, st]) => {
+    ["tilt", "soil", "rain", "turb"].forEach((key) => {
+      const card = document.getElementById(`node-${key}`);
       const valEl = document.getElementById(`node-${key}-val`);
       const stEl = document.getElementById(`node-${key}-state`);
       const ledEl = document.getElementById(`led-node-${key}`);
+      card?.classList.remove("is-offline");
       if (valEl) {
-        valEl.textContent = val;
+        valEl.textContent = "NO DATA";
         valEl.classList.add("is-waiting");
       }
-      if (stEl) stEl.textContent = st;
+      if (stEl) stEl.textContent = "WAITING";
       if (ledEl) ledEl.classList.remove("on", "alert-hot");
     });
     return;
   }
 
-  wiresLive = isFresh || Date.now() < bootPulseUntil;
-  stage?.classList.toggle("is-live", wiresLive);
-  if (topoTag) topoTag.textContent = isFresh ? `LINK ACTIVE · ${reading.device_id}` : `STALE LINK · ${reading.device_id}`;
+  if (topoTag) {
+    topoTag.textContent = isOnline ? `ONLINE · ${reading.device_id}` : `NODE OFFLINE · ${reading.device_id}`;
+  }
   if (hubDev) hubDev.textContent = reading.device_id;
-  txLed?.classList.toggle("on", isFresh);
-  mlLed?.classList.toggle("on", true);
+  txLed?.classList.toggle("on", isOnline);
+  mlLed?.classList.toggle("on", isOnline);
 
   const items = [
-    ["tilt", `${Number(reading.tilt).toFixed(1)}°`, reading.tilt >= 5],
-    ["soil", `${Number(reading.soil).toFixed(1)}%`, reading.soil >= 70],
-    ["rain", `${Number(reading.rain).toFixed(1)}%`, reading.rain >= 50],
-    ["turb", `${Number(reading.turb).toFixed(1)}%`, reading.turb >= 60],
+    ["tilt", `${Number(reading.tilt).toFixed(1)}°`, reading.tilt >= THRESHOLDS.tilt],
+    ["soil", `${Number(reading.soil).toFixed(1)}%`, reading.soil >= THRESHOLDS.soil],
+    ["rain", `${Number(reading.rain).toFixed(1)}%`, reading.rain >= THRESHOLDS.rain],
+    ["turb", `${Number(reading.turb).toFixed(1)}%`, reading.turb >= THRESHOLDS.turb],
   ];
   items.forEach(([key, text, hot]) => {
+    const card = document.getElementById(`node-${key}`);
     const valEl = document.getElementById(`node-${key}-val`);
     const stEl = document.getElementById(`node-${key}-state`);
     const ledEl = document.getElementById(`led-node-${key}`);
+    card?.classList.toggle("is-offline", isOffline);
     if (valEl) {
       valEl.textContent = text;
       valEl.classList.remove("is-waiting");
     }
-    if (stEl) stEl.textContent = isFresh ? (hot ? "HIGH" : "NOMINAL") : "LAST PKT";
+    if (stEl) stEl.textContent = isOffline ? "OFFLINE" : hot ? "HIGH" : "NOMINAL";
     if (ledEl) {
-      ledEl.classList.toggle("on", isFresh || isLampTesting);
-      ledEl.classList.toggle("alert-hot", hot || isLampTesting);
+      ledEl.classList.toggle("on", isOnline || isLampTesting);
+      ledEl.classList.toggle("alert-hot", (isOnline && hot) || isLampTesting);
     }
   });
 }
 
-function renderMetersAndTerminal(reading, serverOnline, isFresh) {
+function renderTrendChart(readings) {
+  const gridGroup = document.getElementById("trend-grid");
+  const threshGroup = document.getElementById("trend-thresholds");
+  const pathsGroup = document.getElementById("trend-paths");
+  const emptyMsg = document.getElementById("trend-empty-msg");
+  if (!gridGroup || !threshGroup || !pathsGroup) return;
+
+  const W = 640;
+  const H = 132;
+  const padL = 28;
+  const padR = 34;
+  const padT = 8;
+  const padB = 10;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const yFor = (val) => padT + plotH * (1 - Math.min(100, Math.max(0, val)) / 100);
+
+  // Grid lines (0, 25, 50, 75, 100)
+  gridGroup.innerHTML = [0, 25, 50, 75, 100].map((v) => {
+    const y = yFor(v).toFixed(1);
+    return `
+      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(110,95,70,0.22)" stroke-width="1"/>
+      <text x="${padL - 4}" y="${Number(y) + 3}" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="9.5" fill="#4f4639">${v}</text>
+    `;
+  }).join("");
+
+  // Threshold dashed lines at 70 (soil), 60 (turb), 50 (rain), 5 (tilt)
+  const thresholdDefs = [
+    { val: 70, color: "#268f5c", label: "70" },
+    { val: 60, color: "#764fb0", label: "60" },
+    { val: 50, color: "#2573b3", label: "50" },
+    { val: 5, color: "#d4761c", label: "5°" },
+  ];
+  threshGroup.innerHTML = thresholdDefs.map(({ val, color, label }) => {
+    const y = yFor(val).toFixed(1);
+    return `
+      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${color}" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.8"/>
+      <text x="${W - padR + 4}" y="${Number(y) + 3}" font-family="IBM Plex Mono, monospace" font-size="9.5" font-weight="700" fill="${color}">${label}</text>
+    `;
+  }).join("");
+
+  if (!Array.isArray(readings) || readings.length === 0) {
+    pathsGroup.innerHTML = "";
+    if (emptyMsg) emptyMsg.classList.remove("hidden");
+    return;
+  }
+
+  if (emptyMsg) emptyMsg.classList.add("hidden");
+  const ordered = [...readings]
+    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+    .slice(-60);
+
+  const count = ordered.length;
+  const xFor = (idx) =>
+    count === 1 ? padL + plotW : padL + (idx / (count - 1)) * plotW;
+
+  const series = [
+    { key: "soil", color: "#268f5c" },
+    { key: "rain", color: "#2573b3" },
+    { key: "turb", color: "#764fb0" },
+    { key: "tilt", color: "#d4761c" },
+  ];
+
+  pathsGroup.innerHTML = series.map(({ key, color }) => {
+    const pts = ordered
+      .map((item, idx) => `${xFor(idx).toFixed(1)},${yFor(Number(item[key])).toFixed(1)}`)
+      .join(" ");
+    return `<polyline fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/>`;
+  }).join("");
+}
+
+/* ==========================================================================
+   METERS & TERMINAL (NO FAKE NUMBERS — "--" WHEN NOT SENT BY ESP32)
+   ========================================================================== */
+
+function renderMetersAndTerminal(reading, serverOnline, nodeState, latencyMs) {
   const rssiValEl = document.getElementById("rssi-meter-val");
   const netValEl = document.getElementById("net-meter-val");
+  const rssiBar = document.getElementById("rssi-segments");
+  const netBar = document.getElementById("net-segments");
   const termDot = document.getElementById("term-dot");
 
   const setText = (id, text) => {
@@ -242,104 +410,112 @@ function renderMetersAndTerminal(reading, serverOnline, isFresh) {
     if (el) el.textContent = text;
   };
 
-  setText("term-uptime", formatDuration((Date.now() - sessionStartMs) / 1000));
+  // Fields not sent by ESP32 always show "--" (never fabricated)
+  setText("term-cpu", "--");
+  setText("term-adc", "--");
+  setText("term-i2c", "--");
+  setText("term-uart", "--");
 
   if (!serverOnline) {
-    if (rssiValEl) rssiValEl.textContent = "OFFLINE";
+    if (rssiValEl) rssiValEl.textContent = "--";
     if (netValEl) netValEl.textContent = "OFFLINE";
     setLedBar("rssi-segments", 0, "signal");
     setLedBar("net-segments", 0, "network");
     if (termDot) termDot.className = "cr-terminal-dot offline";
-    setText("term-cpu", "API UNREACHABLE");
-    setText("term-ram", "NO LINK");
-    setText("term-adc", "OFFLINE");
-    setText("term-i2c", "OFFLINE");
-    setText("term-uart", "OFFLINE");
-    setText("term-rssi", "OFFLINE");
-    setText("term-packet", "NO LINK");
+    setText("term-ram", "--");
+    setText("term-uptime", "--");
+    setText("term-rssi", "--");
+    setText("term-packet", "OFFLINE");
     return;
   }
 
-  if (!reading) {
-    if (rssiValEl) rssiValEl.textContent = "WAITING";
-    if (netValEl) netValEl.textContent = "WAITING";
-    setLedBar("rssi-segments", 0, "signal");
+  // Real API latency meter
+  if (typeof latencyMs === "number") {
+    if (netValEl) netValEl.textContent = `${latencyMs} ms`;
+    const netLit = Math.max(2, Math.min(12, Math.round(12 - latencyMs / 45)));
+    setLedBar("net-segments", netLit, "network");
+    netBar?.setAttribute("aria-valuenow", String(netLit));
+  } else {
+    if (netValEl) netValEl.textContent = "--";
     setLedBar("net-segments", 0, "network");
+  }
+
+  if (!reading) {
+    if (rssiValEl) rssiValEl.textContent = "--";
+    setLedBar("rssi-segments", 0, "signal");
     if (termDot) termDot.className = "cr-terminal-dot";
-    setText("term-cpu", "240MHz · STANDBY");
-    setText("term-ram", "192 / 320 KB");
-    setText("term-adc", "CH0-2 · WAITING");
-    setText("term-i2c", "0x68 · WAITING");
-    setText("term-uart", "115200 8N1 · IDLE");
-    setText("term-rssi", "NO DATA");
+    setText("term-ram", "--");
+    setText("term-uptime", "--");
+    setText("term-rssi", "--");
     setText("term-packet", "WAITING");
     return;
   }
 
-  if (isFresh) {
-    // Derive signal/link quality meters smoothly when packets are actively arriving
-    const jitter = (reading.id % 5) - 2;
-    const rssiDbm = -53 + jitter;
-    if (rssiValEl) rssiValEl.textContent = `${rssiDbm} dBm`;
-    if (netValEl) netValEl.textContent = "100% LINK";
-    setLedBar("rssi-segments", 10, "signal");
-    setLedBar("net-segments", 11, "network");
-    if (termDot) termDot.className = "cr-terminal-dot online";
-    setText("term-cpu", "240MHz · ACTIVE");
-    setText("term-ram", "196 / 320 KB");
-    setText("term-adc", "12-BIT · OK");
-    setText("term-i2c", "0x68 · MPU OK");
-    setText("term-uart", "115200 · STREAM");
-    setText("term-rssi", `${rssiDbm} dBm`);
-  } else {
-    if (rssiValEl) rssiValEl.textContent = "NO SIGNAL";
-    if (netValEl) netValEl.textContent = "STALE";
-    setLedBar("rssi-segments", 2, "signal");
-    setLedBar("net-segments", 2, "network");
-    if (termDot) termDot.className = "cr-terminal-dot offline";
-    setText("term-cpu", "240MHz · IDLE");
-    setText("term-ram", "194 / 320 KB");
-    setText("term-adc", "CH0-2 · HOLD");
-    setText("term-i2c", "0x68 · HOLD");
-    setText("term-uart", "115200 · IDLE");
-    setText("term-rssi", "STALE");
-  }
+  const isOnline = nodeState === "online";
+  if (termDot) termDot.className = `cr-terminal-dot ${isOnline ? "online" : "offline"}`;
+
+  // Real optional ESP32 fields: show "--" if ESP32 did not send them
+  const ramText =
+    reading.free_heap !== null && reading.free_heap !== undefined
+      ? `${(Number(reading.free_heap) / 1024).toFixed(1)} KB`
+      : "--";
+  const uptimeText =
+    reading.uptime_s !== null && reading.uptime_s !== undefined
+      ? formatDuration(reading.uptime_s)
+      : "--";
+  const hasRssi = reading.rssi !== null && reading.rssi !== undefined;
+  const rssiText = hasRssi ? `${reading.rssi} dBm` : "--";
+
+  setText("term-ram", ramText);
+  setText("term-uptime", uptimeText);
+  setText("term-rssi", rssiText);
   setText("term-packet", formatClock(reading.timestamp));
+
+  if (rssiValEl) rssiValEl.textContent = rssiText;
+  if (hasRssi && isOnline) {
+    // Map -100 dBm .. -30 dBm -> 1..12 LED bars
+    const norm = Math.min(1, Math.max(0, (Number(reading.rssi) + 100) / 70));
+    const lit = Math.max(1, Math.round(norm * 12));
+    setLedBar("rssi-segments", lit, "signal");
+    rssiBar?.setAttribute("aria-valuenow", String(reading.rssi));
+  } else {
+    setLedBar("rssi-segments", 0, "signal");
+  }
 }
 
-function renderAIEngine(reading, readings) {
+/* ==========================================================================
+   AI ENGINE PANEL & MODEL INFO MODAL
+   ========================================================================== */
+
+function renderAIEngine(reading, readings, nodeState) {
   const modelNameEl = document.getElementById("ai-model-name");
   const riskEl = document.getElementById("ai-risk");
   const confEl = document.getElementById("ai-confidence");
   const rateEl = document.getElementById("ai-rate");
-  const accTag = document.getElementById("ai-accuracy-tag");
 
-  if (modelInfoCache) {
-    if (modelNameEl) modelNameEl.textContent = "Random Forest";
-    if (accTag && typeof modelInfoCache.accuracy === "number") {
-      accTag.textContent = `${(modelInfoCache.accuracy * 100).toFixed(1)}% ACC`;
-    }
+  if (modelNameEl) {
+    modelNameEl.textContent = modelInfoCache?.model_type || "--";
   }
 
   const pipeSteps = [1, 2, 3, 4].map((n) => document.getElementById(`pipe-${n}`));
+  const probKeys = [
+    ["NORMAL", "normal"],
+    ["WATCH", "watch"],
+    ["DANGER", "danger"],
+  ];
 
   if (!reading) {
     if (riskEl) {
       riskEl.textContent = "WAITING";
       riskEl.className = "txt-waiting";
     }
-    if (confEl) confEl.textContent = "NO DATA";
-    if (rateEl) rateEl.textContent = "WAITING";
-    [
-      ["soil", 0, "—"],
-      ["rain", 0, "—"],
-      ["tilt", 0, "—"],
-      ["turb", 0, "—"],
-    ].forEach(([name, pct, txt]) => {
-      const bar = document.getElementById(`feat-bar-${name}`);
-      const val = document.getElementById(`feat-val-${name}`);
-      if (bar) bar.style.width = `${pct}%`;
-      if (val) val.textContent = txt;
+    if (confEl) confEl.textContent = "--";
+    if (rateEl) rateEl.textContent = "--";
+    probKeys.forEach(([, cls]) => {
+      const bar = document.getElementById(`prob-bar-${cls}`);
+      const val = document.getElementById(`prob-val-${cls}`);
+      if (bar) bar.style.width = "0%";
+      if (val) val.textContent = "--";
     });
     pipeSteps.forEach((step) => step?.classList.remove("active", "danger-step"));
     return;
@@ -347,39 +523,101 @@ function renderAIEngine(reading, readings) {
 
   const label = String(reading.risk_label || "NORMAL").toUpperCase();
   if (riskEl) {
-    riskEl.textContent = label;
-    riskEl.className = `txt-${label.toLowerCase()}`;
+    riskEl.textContent = nodeState === "offline" ? "OFFLINE" : label;
+    riskEl.className = nodeState === "offline" ? "txt-waiting" : `txt-${label.toLowerCase()}`;
   }
   if (confEl) confEl.textContent = `${(Number(reading.confidence) * 100).toFixed(1)}%`;
-  lastSampleRateText = computeSampleRate(readings);
-  if (rateEl) rateEl.textContent = lastSampleRateText;
+  if (rateEl) rateEl.textContent = computeSampleRate(readings);
 
-  const imp = modelInfoCache?.feature_importance || {};
-  const featureRows = [
-    ["soil", Math.min(100, Math.max(0, reading.soil)), `${Number(reading.soil).toFixed(0)}%`],
-    ["rain", Math.min(100, Math.max(0, reading.rain)), `${Number(reading.rain).toFixed(0)}%`],
-    ["tilt", Math.min(100, Math.max(0, (reading.tilt / 45) * 100)), `${Number(reading.tilt).toFixed(1)}°`],
-    ["turb", Math.min(100, Math.max(0, reading.turb)), `${Number(reading.turb).toFixed(0)}%`],
-  ];
-
-  featureRows.forEach(([name, pct, disp]) => {
-    const bar = document.getElementById(`feat-bar-${name}`);
-    const val = document.getElementById(`feat-val-${name}`);
-    const weight = typeof imp[name] === "number" ? ` (${Math.round(imp[name] * 100)}%)` : "";
-    if (bar) bar.style.width = `${pct.toFixed(1)}%`;
-    if (val) val.textContent = `${disp}${weight}`;
+  const probs = reading.probabilities || null;
+  probKeys.forEach(([upper, cls]) => {
+    const bar = document.getElementById(`prob-bar-${cls}`);
+    const val = document.getElementById(`prob-val-${cls}`);
+    if (!probs || typeof probs[upper] !== "number") {
+      if (bar) bar.style.width = "0%";
+      if (val) val.textContent = "--";
+    } else {
+      const pct = Math.min(100, Math.max(0, probs[upper] * 100));
+      if (bar) bar.style.width = `${pct.toFixed(1)}%`;
+      if (val) val.textContent = `${pct.toFixed(1)}%`;
+    }
   });
 
   pipeSteps.forEach((step, idx) => {
     if (!step) return;
-    step.classList.add("active");
-    step.classList.toggle("danger-step", idx === 3 && label === "DANGER");
+    step.classList.toggle("active", nodeState === "online");
+    step.classList.toggle("danger-step", nodeState === "online" && idx === 3 && label === "DANGER");
   });
 }
 
-function renderRulesAndAnnunciator(reading, alerts) {
+function renderConfusionMatrixHTML(info) {
+  if (!info || !Array.isArray(info.confusion_matrix)) {
+    return "<p>Confusion matrix unavailable.</p>";
+  }
+  const labels = info.confusion_labels || ["NORMAL", "WATCH", "DANGER"];
+  const rowsHtml = info.confusion_matrix
+    .map((row, rIdx) => `
+      <tr>
+        <th>${escapeHTML(labels[rIdx] || rIdx)}</th>
+        ${row.map((cell) => `<td>${Number(cell)}</td>`).join("")}
+      </tr>`)
+    .join("");
+  return `
+    <div class="cr-table-wrap">
+      <table class="cr-table">
+        <thead>
+          <tr><th>TRUE \\ PRED</th>${labels.map((l) => `<th>${escapeHTML(l)}</th>`).join("")}</tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>`;
+}
+
+function renderImportanceBarsHTML(info) {
+  if (!info || !info.feature_importance) return "<p>Feature importance unavailable.</p>";
+  const entries = Object.entries(info.feature_importance).sort((a, b) => b[1] - a[1]);
+  return entries.map(([name, val]) => {
+    const pct = Math.min(100, Math.max(0, Number(val) * 100));
+    return `
+      <div class="cr-prob-row">
+        <span class="cr-prob-lbl">${escapeHTML(name.toUpperCase())}</span>
+        <div class="cr-feat-track"><span class="fill-normal" style="width:${pct.toFixed(1)}%"></span></div>
+        <strong>${pct.toFixed(1)}%</strong>
+      </div>`;
+  }).join("");
+}
+
+function populateModelInfoContainers() {
+  const info = modelInfoCache;
+  const summaryHtml = info
+    ? `
+      <div class="cr-kv-item"><span>MODEL TYPE</span><strong>${escapeHTML(info.model_type)}</strong></div>
+      <div class="cr-kv-item"><span>TEST ACCURACY</span><strong>${(Number(info.accuracy) * 100).toFixed(1)}%</strong></div>
+      <div class="cr-kv-item"><span>TRAIN / TEST ROWS</span><strong>${info.train_rows ?? "--"} / ${info.test_rows ?? "--"}</strong></div>
+      <div class="cr-kv-item"><span>DATASET NOTE</span><strong>${escapeHTML(info.dataset_note || "--")}</strong></div>`
+    : `<div class="cr-kv-item"><span>MODEL STATUS</span><strong>Unavailable</strong></div>`;
+
+  const modalSum = document.getElementById("modal-model-summary");
+  const modalCm = document.getElementById("modal-cm-table");
+  const modalImp = document.getElementById("modal-importance-bars");
+  if (modalSum) modalSum.innerHTML = summaryHtml;
+  if (modalCm) modalCm.innerHTML = renderConfusionMatrixHTML(info);
+  if (modalImp) modalImp.innerHTML = renderImportanceBarsHTML(info);
+
+  const viewSum = document.getElementById("ai-view-summary");
+  const viewCm = document.getElementById("ai-view-cm");
+  const viewImp = document.getElementById("ai-view-importance");
+  if (viewSum) viewSum.innerHTML = summaryHtml;
+  if (viewCm) viewCm.innerHTML = renderConfusionMatrixHTML(info);
+  if (viewImp) viewImp.innerHTML = renderImportanceBarsHTML(info);
+}
+
+/* ==========================================================================
+   RULE CHECK & WARNING AND ANNUNCIATOR MATRIX
+   ========================================================================== */
+
+function renderRulesAndAnnunciator(reading, alerts, nodeState) {
   const unacked = (alerts || []).filter((a) => !a.acknowledged);
-  unackedAlerts = unacked;
 
   const alertCountTag = document.getElementById("alert-count-tag");
   if (alertCountTag) alertCountTag.textContent = `${unacked.length} UNACK`;
@@ -387,23 +625,28 @@ function renderRulesAndAnnunciator(reading, alerts) {
   const ackBtn = document.getElementById("btn-acknowledge");
   if (ackBtn) ackBtn.classList.toggle("pulse-ack", unacked.length > 0);
 
-  const activeDangerAlert = unacked[0];
-  if (activeDangerAlert && previousDangerAlertId !== activeDangerAlert.id) {
+  const isLiveDanger =
+    nodeState === "online" &&
+    reading &&
+    String(reading.risk_label).toUpperCase() === "DANGER";
+
+  const dangerEventKey = unacked[0]?.id ?? (isLiveDanger ? `live-${reading.id}` : null);
+  if (isLiveDanger && dangerEventKey && previousDangerKey !== dangerEventKey) {
     playAlertTone();
-    previousDangerAlertId = activeDangerAlert.id;
-  } else if (!activeDangerAlert) {
-    previousDangerAlertId = null;
+    previousDangerKey = dangerEventKey;
+  } else if (!isLiveDanger && unacked.length === 0) {
+    previousDangerKey = null;
   }
 
   const ruleSpecs = [
-    { key: "soil", annKey: "soil", hit: reading ? reading.soil >= 70 : false, text: reading ? `${Number(reading.soil).toFixed(1)}%` : "NO DATA" },
-    { key: "rain", annKey: "rain", hit: reading ? reading.rain >= 50 : false, text: reading ? `${Number(reading.rain).toFixed(1)}%` : "NO DATA" },
-    { key: "tilt", annKey: "tilt", hit: reading ? reading.tilt >= 5 : false, text: reading ? `${Number(reading.tilt).toFixed(1)}°` : "NO DATA" },
-    { key: "turb", annKey: "turb", hit: reading ? reading.turb >= 60 : false, text: reading ? `${Number(reading.turb).toFixed(1)}%` : "NO DATA" },
+    { key: "soil", hit: reading ? reading.soil >= THRESHOLDS.soil : false, text: reading ? `${Number(reading.soil).toFixed(1)}%` : "NO DATA" },
+    { key: "rain", hit: reading ? reading.rain >= THRESHOLDS.rain : false, text: reading ? `${Number(reading.rain).toFixed(1)}%` : "NO DATA" },
+    { key: "tilt", hit: reading ? reading.tilt >= THRESHOLDS.tilt : false, text: reading ? `${Number(reading.tilt).toFixed(1)}°` : "NO DATA" },
+    { key: "turb", hit: reading ? reading.turb >= THRESHOLDS.turb : false, text: reading ? `${Number(reading.turb).toFixed(1)}%` : "NO DATA" },
   ];
 
   let activeCount = 0;
-  ruleSpecs.forEach(({ key, annKey, hit, text }) => {
+  ruleSpecs.forEach(({ key, hit, text }) => {
     if (hit) activeCount += 1;
     const ruleRow = document.getElementById(`rule-${key}`);
     const ruleLamp = document.getElementById(`lamp-rule-${key}`);
@@ -412,33 +655,29 @@ function renderRulesAndAnnunciator(reading, alerts) {
     if (ruleVal) ruleVal.textContent = text;
     if (ruleLamp) {
       ruleLamp.classList.remove("ok", "lit", "test-lit");
-      if (isLampTesting) {
-        ruleLamp.classList.add("test-lit");
-      } else if (hit) {
-        ruleLamp.classList.add("lit");
-      } else if (reading) {
-        ruleLamp.classList.add("ok");
-      }
+      if (isLampTesting) ruleLamp.classList.add("test-lit");
+      else if (hit) ruleLamp.classList.add("lit");
+      else if (reading) ruleLamp.classList.add("ok");
     }
 
-    const annRow = document.getElementById(`ann-${annKey}`);
-    const annLamp = document.getElementById(`lamp-ann-${annKey}`);
-    const annState = document.getElementById(`ann-state-${annKey}`);
+    const annRow = document.getElementById(`ann-${key}`);
+    const annLamp = document.getElementById(`lamp-ann-${key}`);
+    const annState = document.getElementById(`ann-state-${key}`);
     const annOn = hit || isLampTesting;
     if (annRow) annRow.classList.toggle("alarm-on", annOn);
     if (annLamp) annLamp.classList.toggle("lit", annOn);
     if (annState) annState.textContent = isLampTesting ? "TEST" : hit ? "ALARM" : reading ? "CLEAR" : "IDLE";
   });
 
-  const dangerTriggered = Boolean(
-    (reading && String(reading.risk_label).toUpperCase() === "DANGER") || unacked.length > 0
-  );
+  const dangerTriggered = Boolean(isLiveDanger || unacked.length > 0);
   const annDangerRow = document.getElementById("ann-danger");
   const annDangerLamp = document.getElementById("lamp-ann-danger");
   const annDangerState = document.getElementById("ann-state-danger");
-  const dangerOn = dangerTriggered || isLampTesting;
-  if (annDangerRow) annDangerRow.classList.toggle("alarm-on", dangerOn);
-  if (annDangerLamp) annDangerLamp.classList.toggle("lit", dangerOn);
+  if (annDangerRow) {
+    annDangerRow.classList.toggle("alarm-on", dangerTriggered || isLampTesting);
+    annDangerRow.classList.toggle("danger-blink", Boolean(isLiveDanger));
+  }
+  if (annDangerLamp) annDangerLamp.classList.toggle("lit", dangerTriggered || isLampTesting);
   if (annDangerState) {
     annDangerState.textContent = isLampTesting
       ? "TEST"
@@ -459,20 +698,158 @@ function renderRulesAndAnnunciator(reading, alerts) {
   }
   if (ruleSummary) {
     ruleSummary.textContent = !reading
-      ? "AWAITING THRESHOLD TELEMETRY"
+      ? "AWAITING TELEMETRY"
       : activeCount === 0
-      ? "ALL THRESHOLD CHECKS NOMINAL"
+      ? "ALL THRESHOLDS NOMINAL"
       : `${activeCount} DANGER SIGN${activeCount > 1 ? "S" : ""} EXCEEDED`;
   }
 }
 
-/* Dynamic Curved Wires + Moving Glowing Dots */
+/* ==========================================================================
+   SUB-VIEWS RENDERING (SENSOR NODE, COMMUNICATION, AI ENGINE, ALERTS, SYSTEM)
+   ========================================================================== */
+
+function renderSubViews(reading, readings, alerts, nodeState) {
+  // 1. SENSOR NODE VIEW
+  const sensorTbody = document.getElementById("sensor-node-tbody");
+  const sensorHw = document.getElementById("sensor-node-hw");
+  if (sensorTbody) {
+    const specs = [
+      ["ADC / I2C", "SOIL MOISTURE", reading ? `${Number(reading.soil).toFixed(2)}%` : "--", "0 – 100%", "≥ 70%", reading ? reading.soil >= 70 : null],
+      ["ADC", "RAIN INTENSITY", reading ? `${Number(reading.rain).toFixed(2)}%` : "--", "0 – 100%", "≥ 50%", reading ? reading.rain >= 50 : null],
+      ["I2C (MPU6050)", "SLOPE TILT", reading ? `${Number(reading.tilt).toFixed(2)}°` : "--", "0 – 90°", "≥ 5°", reading ? reading.tilt >= 5 : null],
+      ["ADC", "TURBIDITY", reading ? `${Number(reading.turb).toFixed(2)}%` : "--", "0 – 100%", "≥ 60%", reading ? reading.turb >= 60 : null],
+    ];
+    sensorTbody.innerHTML = specs.map(([bus, name, val, range, thresh, exceeded]) => `
+      <tr>
+        <td>${bus}</td>
+        <td><strong>${name}</strong></td>
+        <td>${val}</td>
+        <td>${range}</td>
+        <td>${thresh}</td>
+        <td>${exceeded === null ? "WAITING" : exceeded ? "EXCEEDED" : "NORMAL"}</td>
+      </tr>`).join("");
+  }
+  if (sensorHw) {
+    sensorHw.innerHTML = `
+      <div class="cr-kv-item"><span>DEVICE ID</span><strong>${reading ? escapeHTML(reading.device_id) : "--"}</strong></div>
+      <div class="cr-kv-item"><span>NODE STATUS</span><strong>${nodeState.toUpperCase()}</strong></div>
+      <div class="cr-kv-item"><span>FREE HEAP (RAM)</span><strong>${reading?.free_heap != null ? `${reading.free_heap} B` : "--"}</strong></div>
+      <div class="cr-kv-item"><span>ESP32 UPTIME</span><strong>${reading?.uptime_s != null ? formatDuration(reading.uptime_s) : "--"}</strong></div>
+      <div class="cr-kv-item"><span>WI-FI RSSI</span><strong>${reading?.rssi != null ? `${reading.rssi} dBm` : "--"}</strong></div>
+      <div class="cr-kv-item"><span>CPU / ADC / I2C / UART</span><strong>--</strong></div>`;
+  }
+
+  // 2. COMMUNICATION VIEW
+  const commLink = document.getElementById("comm-link-status");
+  const commCount = document.getElementById("comm-packet-count");
+  const commRssi = document.getElementById("comm-latest-rssi");
+  const commLast = document.getElementById("comm-last-packet");
+  const commJson = document.getElementById("comm-raw-json");
+  if (commLink) commLink.textContent = nodeState.toUpperCase();
+  if (commCount) commCount.textContent = demoMode ? String(demoHistory.length) : String(systemInfoCache?.reading_count ?? readings.length);
+  if (commRssi) commRssi.textContent = reading?.rssi != null ? `${reading.rssi} dBm` : "--";
+  if (commLast) commLast.textContent = reading ? localTime(reading.timestamp) : "WAITING";
+  if (commJson) commJson.textContent = reading ? JSON.stringify(reading, null, 2) : "Waiting for packet…";
+
+  const rssiSvg = document.getElementById("rssi-chart-svg");
+  const rssiEmpty = document.getElementById("rssi-empty-msg");
+  if (rssiSvg) {
+    const withRssi = [...(readings || [])]
+      .filter((r) => r.rssi !== null && r.rssi !== undefined)
+      .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+      .slice(-60);
+    if (!withRssi.length) {
+      rssiSvg.innerHTML = "";
+      rssiEmpty?.classList.remove("hidden");
+    } else {
+      rssiEmpty?.classList.add("hidden");
+      const W = 640;
+      const H = 160;
+      const padL = 36;
+      const padR = 16;
+      const padT = 12;
+      const padB = 14;
+      const yFor = (dbm) => padT + (H - padT - padB) * (1 - Math.min(1, Math.max(0, (dbm + 100) / 70)));
+      const xFor = (i) => withRssi.length === 1 ? W - padR : padL + (i / (withRssi.length - 1)) * (W - padL - padR);
+      const grid = [-30, -50, -70, -90].map((v) => {
+        const y = yFor(v).toFixed(1);
+        return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(110,95,70,0.22)"/><text x="${padL - 4}" y="${Number(y) + 3}" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="10" fill="#4f4639">${v}</text>`;
+      }).join("");
+      const pts = withRssi.map((r, i) => `${xFor(i).toFixed(1)},${yFor(r.rssi).toFixed(1)}`).join(" ");
+      rssiSvg.innerHTML = `${grid}<polyline fill="none" stroke="#2573b3" stroke-width="2.2" points="${pts}"/>`;
+    }
+  }
+
+  // 3. AI ENGINE VIEW (Prediction History)
+  const aiTbody = document.getElementById("ai-history-tbody");
+  if (aiTbody) {
+    if (!readings.length) {
+      aiTbody.innerHTML = '<tr><td colspan="6">No predictions recorded yet.</td></tr>';
+    } else {
+      aiTbody.innerHTML = readings.slice(0, 20).map((r) => {
+        const p = r.probabilities;
+        const pTxt = p
+          ? `${Math.round(p.NORMAL * 100)}% / ${Math.round(p.WATCH * 100)}% / ${Math.round(p.DANGER * 100)}%`
+          : "--";
+        return `
+          <tr>
+            <td>${localTime(r.timestamp)}</td>
+            <td>${escapeHTML(r.device_id)}</td>
+            <td>${Number(r.soil).toFixed(1)}% / ${Number(r.rain).toFixed(1)}% / ${Number(r.tilt).toFixed(1)}° / ${Number(r.turb).toFixed(1)}%</td>
+            <td><strong>${escapeHTML(r.risk_label)}</strong></td>
+            <td>${(Number(r.confidence) * 100).toFixed(1)}%</td>
+            <td>${pTxt}</td>
+          </tr>`;
+      }).join("");
+    }
+  }
+
+  // 4. ALERTS VIEW
+  const alertsTbody = document.getElementById("alerts-view-tbody");
+  if (alertsTbody) {
+    if (!alerts.length) {
+      alertsTbody.innerHTML = '<tr><td colspan="9">No alerts recorded.</td></tr>';
+    } else {
+      alertsTbody.innerHTML = alerts.map((a) => `
+        <tr>
+          <td>${localTime(a.timestamp)}</td>
+          <td>${a.device_id ? escapeHTML(a.device_id) : "--"}</td>
+          <td><strong>${escapeHTML(a.risk_label)}</strong></td>
+          <td>${a.soil != null ? `${Number(a.soil).toFixed(1)}%` : "--"}</td>
+          <td>${a.rain != null ? `${Number(a.rain).toFixed(1)}%` : "--"}</td>
+          <td>${a.tilt != null ? `${Number(a.tilt).toFixed(1)}°` : "--"}</td>
+          <td>${a.turb != null ? `${Number(a.turb).toFixed(1)}%` : "--"}</td>
+          <td>${a.acknowledged ? "ACKNOWLEDGED" : "UNACKNOWLEDGED"}</td>
+          <td>${a.acknowledged ? "--" : `<button type="button" class="cr-mini-btn" data-ack-id="${a.id}">ACK</button>`}</td>
+        </tr>`).join("");
+    }
+  }
+
+  // 5. SYSTEM VIEW
+  const sysGrid = document.getElementById("system-info-grid");
+  if (sysGrid) {
+    const s = systemInfoCache;
+    sysGrid.innerHTML = `
+      <div class="cr-kv-item"><span>API HEALTH</span><strong>${s ? escapeHTML(s.status.toUpperCase()) : "OFFLINE"}</strong></div>
+      <div class="cr-kv-item"><span>DATABASE SIZE</span><strong>${s ? formatBytes(s.db_size_bytes) : "--"}</strong></div>
+      <div class="cr-kv-item"><span>STORED READINGS</span><strong>${s ? s.reading_count : "--"}</strong></div>
+      <div class="cr-kv-item"><span>STORED ALERTS</span><strong>${s ? `${s.alert_count} (${s.unacked_alert_count} unack)` : "--"}</strong></div>
+      <div class="cr-kv-item"><span>MODEL ARTIFACT</span><strong>${s ? escapeHTML(s.model_path) : "--"}</strong></div>
+      <div class="cr-kv-item"><span>LOG LEVEL</span><strong>${s ? escapeHTML(s.log_level) : "--"}</strong></div>`;
+  }
+}
+
+/* ==========================================================================
+   DYNAMIC CURVED WIRES & DOT ANIMATION
+   ========================================================================== */
+
 function computeBezierWire(fromRect, toRect, stageRect, side) {
   const x1 = side === "left" ? fromRect.right - stageRect.left : fromRect.left - stageRect.left;
   const y1 = fromRect.top + fromRect.height * 0.5 - stageRect.top;
   const x2 = side === "left" ? toRect.left - stageRect.left : toRect.right - stageRect.left;
   const y2 = toRect.top + toRect.height * 0.5 - stageRect.top;
-  const dx = Math.max(36, Math.abs(x2 - x1) * 0.55);
+  const dx = Math.max(32, Math.abs(x2 - x1) * 0.55);
   const c1x = side === "left" ? x1 + dx : x1 - dx;
   const c2x = side === "left" ? x2 - dx : x2 + dx;
   return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${y1.toFixed(1)}, ${c2x.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
@@ -489,7 +866,6 @@ function drawTopologyWires() {
   if (!stageRect.width || !stageRect.height) return;
 
   svg.setAttribute("viewBox", `0 0 ${stageRect.width} ${stageRect.height}`);
-
   const mappings = [
     ["tilt", "node-tilt", "left", 0.34],
     ["soil", "node-soil", "left", 0.66],
@@ -518,6 +894,8 @@ function drawTopologyWires() {
 
 function startWireDotAnimation() {
   if (wireAnimationHandle) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
   const keys = [
     { key: "tilt", phase: 0.0, speed: 0.42 },
     { key: "soil", phase: 0.25, speed: 0.48 },
@@ -527,7 +905,7 @@ function startWireDotAnimation() {
 
   const tick = (nowMs) => {
     const active = wiresLive || Date.now() < bootPulseUntil;
-    if (active) {
+    if (active && activeView === "overview") {
       const tSec = nowMs / 1000;
       keys.forEach(({ key, phase, speed }) => {
         const path = document.getElementById(`wire-${key}`);
@@ -547,66 +925,141 @@ function startWireDotAnimation() {
   wireAnimationHandle = window.requestAnimationFrame(tick);
 }
 
+/* ==========================================================================
+   MAIN POLLING LOOP (REAL API OR DEMO MODE)
+   ========================================================================== */
+
+function updateDemoBadges() {
+  document.querySelectorAll("[data-demo-badge]").forEach((el) => {
+    el.classList.toggle("hidden", !demoMode);
+  });
+}
+
+async function acknowledgeAlerts(ids) {
+  if (demoMode) {
+    demoAlerts.forEach((a) => {
+      if (!ids || ids.includes(a.id)) a.acknowledged = true;
+    });
+    await refreshControlRoom();
+    return;
+  }
+  const targets = ids
+    ? alertsCache.filter((a) => !a.acknowledged && ids.includes(a.id))
+    : alertsCache.filter((a) => !a.acknowledged);
+  if (!targets.length) return;
+  await Promise.all(
+    targets.map((alert) => fetchJSON(`${API}/alerts/${alert.id}/acknowledge`, { method: "PATCH" }))
+  );
+  previousDangerKey = null;
+  await refreshControlRoom();
+}
+
 async function refreshControlRoom() {
   const pollBadge = document.getElementById("poll-badge");
   const headerLed = document.getElementById("header-live-led");
   const statusSummary = document.getElementById("status-summary-tag");
   const dialStateTag = document.getElementById("dial-state-tag");
-  const riskDeviceTag = document.getElementById("risk-device-tag");
+
+  const startTime = performance.now();
 
   try {
-    const [health, latest, readings, alerts] = await Promise.all([
+    if (demoMode) {
+      const [health, demoItem, sysInfo] = await Promise.all([
+        fetchJSON(`${API}/health`),
+        fetchJSON(`${API}/demo?step=${demoStep++}`),
+        fetchJSON(`${API}/system-info`).catch(() => null),
+      ]);
+      const latencyMs = Math.round(performance.now() - startTime);
+      const serverOk = health?.status === "ok";
+      systemInfoCache = sysInfo;
+
+      demoHistory.unshift(demoItem);
+      if (demoHistory.length > 60) demoHistory.length = 60;
+      if (demoItem.risk_label === "DANGER") {
+        demoAlerts.unshift({
+          id: demoItem.id,
+          timestamp: demoItem.timestamp,
+          device_id: demoItem.device_id,
+          risk_label: "DANGER",
+          soil: demoItem.soil,
+          rain: demoItem.rain,
+          tilt: demoItem.tilt,
+          turb: demoItem.turb,
+          message: "Demo DANGER condition triggered.",
+          acknowledged: false,
+        });
+        if (demoAlerts.length > 40) demoAlerts.length = 40;
+      }
+
+      latestReadingCache = demoItem;
+      recentReadingsCache = demoHistory;
+      alertsCache = demoAlerts;
+
+      setTag("tag-power", "ONLINE", "online");
+      setTag("tag-server", serverOk ? "ONLINE" : "OFFLINE", serverOk ? "online" : "offline");
+      setTag("tag-node", "ONLINE", "online");
+      setTag("tag-wifi", "ONLINE", "online");
+      if (statusSummary) statusSummary.textContent = "DEMO LINK";
+      if (dialStateTag) dialStateTag.textContent = "DEMO";
+      if (pollBadge) {
+        pollBadge.textContent = "DEMO · 1s";
+        pollBadge.classList.remove("offline");
+      }
+      headerLed?.classList.remove("offline");
+
+      applyAllRenderers(demoItem, demoHistory, demoAlerts, serverOk, "online", latencyMs);
+      return;
+    }
+
+    const [health, latest, readings, alerts, sysInfo] = await Promise.all([
       fetchJSON(`${API}/health`),
       fetchJSON(`${API}/latest`),
-      fetchJSON(`${API}/readings?limit=10`),
-      fetchJSON(`${API}/alerts?limit=25`),
+      fetchJSON(`${API}/readings?limit=60`),
+      fetchJSON(`${API}/alerts?limit=50`),
+      fetchJSON(`${API}/system-info`).catch(() => null),
     ]);
-
+    const latencyMs = Math.round(performance.now() - startTime);
     const serverOk = health?.status === "ok";
+    systemInfoCache = sysInfo;
+    latestReadingCache = latest;
+    recentReadingsCache = readings;
+    alertsCache = alerts;
+
     setTag("tag-power", "ONLINE", "online");
     setTag("tag-server", serverOk ? "ONLINE" : "OFFLINE", serverOk ? "online" : "offline");
     if (pollBadge) {
-      pollBadge.textContent = "1s POLL · OK";
-      pollBadge.classList.remove("offline");
+      pollBadge.textContent = serverOk ? "1s POLL · OK" : "SERVER ERR";
+      pollBadge.classList.toggle("offline", !serverOk);
     }
-    headerLed?.classList.remove("offline");
+    headerLed?.classList.toggle("offline", !serverOk);
 
-    if (!latest) {
+    let nodeState = "waiting";
+    if (latest) {
+      const ageSec = (Date.now() - new Date(latest.timestamp).getTime()) / 1000;
+      nodeState = ageSec <= NODE_OFFLINE_SEC ? "online" : "offline";
+    }
+
+    if (nodeState === "waiting") {
       setTag("tag-node", "WAITING", "waiting");
       setTag("tag-wifi", "WAITING", "waiting");
       if (statusSummary) statusSummary.textContent = "WAITING";
       if (dialStateTag) dialStateTag.textContent = "NO DATA";
-      setRiskGauge(null, null, false);
-      setMiniGauge("soil", null, 100, "%", false);
-      setMiniGauge("rain", null, 100, "%", false);
-      setMiniGauge("tilt", null, 45, "°", false);
-      setMiniGauge("turb", null, 100, "%", false);
-      renderTopologyNodes(null, false);
-      renderMetersAndTerminal(null, serverOk, false);
-      renderAIEngine(null, readings);
-      renderRulesAndAnnunciator(null, alerts);
-      return;
+    } else if (nodeState === "online") {
+      setTag("tag-node", "ONLINE", "online");
+      setTag("tag-wifi", "ONLINE", "online");
+      if (statusSummary) statusSummary.textContent = "NOMINAL LINK";
+      if (dialStateTag) dialStateTag.textContent = "LIVE";
+    } else {
+      setTag("tag-node", "OFFLINE", "offline");
+      setTag("tag-wifi", "OFFLINE", "offline");
+      if (statusSummary) statusSummary.textContent = "NODE OFFLINE";
+      if (dialStateTag) dialStateTag.textContent = "OFFLINE";
     }
 
-    const ageSec = (Date.now() - new Date(latest.timestamp).getTime()) / 1000;
-    const isFresh = ageSec <= 15;
-    setTag("tag-node", isFresh ? "ONLINE" : "OFFLINE", isFresh ? "online" : "offline");
-    setTag("tag-wifi", isFresh ? "ONLINE" : "OFFLINE", isFresh ? "online" : "offline");
-    if (statusSummary) statusSummary.textContent = isFresh ? "NOMINAL LINK" : "LINK STALE";
-    if (dialStateTag) dialStateTag.textContent = isFresh ? "LIVE" : "LAST READ";
-    if (riskDeviceTag) riskDeviceTag.textContent = latest.device_id;
-
-    setRiskGauge(latest.risk_label, latest.confidence, true);
-    setMiniGauge("soil", latest.soil, 100, "%", true);
-    setMiniGauge("rain", latest.rain, 100, "%", true);
-    setMiniGauge("tilt", latest.tilt, 45, "°", true);
-    setMiniGauge("turb", latest.turb, 100, "%", true);
-    renderTopologyNodes(latest, isFresh);
-    renderMetersAndTerminal(latest, serverOk, isFresh);
-    renderAIEngine(latest, readings);
-    renderRulesAndAnnunciator(latest, alerts);
+    applyAllRenderers(latest, readings, alerts, serverOk, nodeState, latencyMs);
   } catch (error) {
     console.error("Control-room polling failed:", error);
+    systemInfoCache = null;
     setTag("tag-server", "OFFLINE", "offline");
     setTag("tag-node", "OFFLINE", "offline");
     setTag("tag-wifi", "OFFLINE", "offline");
@@ -616,53 +1069,102 @@ async function refreshControlRoom() {
       pollBadge.classList.add("offline");
     }
     headerLed?.classList.add("offline");
-    wiresLive = false;
-    document.getElementById("topology-stage")?.classList.remove("is-live");
-    renderMetersAndTerminal(null, false, false);
+    applyAllRenderers(null, [], alertsCache, false, "offline", null);
   }
+}
+
+function applyAllRenderers(reading, readings, alerts, serverOk, nodeState, latencyMs) {
+  setRiskGauge(reading, nodeState);
+  setMiniGauge("soil", reading?.soil, 100, "%", nodeState);
+  setMiniGauge("rain", reading?.rain, 100, "%", nodeState);
+  setMiniGauge("tilt", reading?.tilt, 45, "°", nodeState);
+  setMiniGauge("turb", reading?.turb, 100, "%", nodeState);
+  renderTopologyNodes(reading, nodeState);
+  renderTrendChart(readings);
+  renderMetersAndTerminal(reading, serverOk, nodeState, latencyMs);
+  renderAIEngine(reading, readings, nodeState);
+  renderRulesAndAnnunciator(reading, alerts, nodeState);
+  renderSubViews(reading, readings, alerts, nodeState);
 }
 
 async function loadModelInfo() {
   try {
     modelInfoCache = await fetchJSON(`${API}/model-info`);
+    populateModelInfoContainers();
   } catch (error) {
-    console.warn("Could not load model-info:", error);
+    console.warn("Could not load /api/model-info:", error);
+    populateModelInfoContainers();
   }
 }
 
-function setupControlRoomButtons() {
-  // Console nav focus highlights
-  const navBtns = document.querySelectorAll(".cr-nav-btn");
-  const panels = document.querySelectorAll(".cr-panel[data-zone]");
-  navBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const focus = btn.dataset.focus;
-      navBtns.forEach((b) => b.classList.toggle("active", b === btn));
-      panels.forEach((panel) => {
-        const zones = (panel.dataset.zone || "").split(/\s+/);
-        if (focus === "overview") {
-          panel.classList.remove("zone-highlight", "zone-dimmed");
-        } else if (zones.includes(focus)) {
-          panel.classList.add("zone-highlight");
-          panel.classList.remove("zone-dimmed");
-        } else {
-          panel.classList.remove("zone-highlight");
-          panel.classList.add("zone-dimmed");
-        }
-      });
-      if (focus !== "overview" && window.innerWidth < 1024) {
-        const firstMatch = document.querySelector(".cr-panel.zone-highlight");
-        firstMatch?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-    });
+/* ==========================================================================
+   INTERACTIVE CONTROLS, NAVIGATION VIEWS & MODAL
+   ========================================================================== */
+
+function switchView(viewName) {
+  activeView = viewName;
+  document.querySelectorAll(".cr-nav-btn").forEach((btn) => {
+    const match = btn.dataset.view === viewName;
+    btn.classList.toggle("active", match);
+    btn.setAttribute("aria-pressed", String(match));
+  });
+  document.querySelectorAll(".cr-view").forEach((view) => {
+    view.classList.toggle("active", view.id === `view-${viewName}`);
+  });
+  if (viewName === "overview") {
+    window.requestAnimationFrame(drawTopologyWires);
+  }
+}
+
+function setupControls() {
+  // Navigation view switching
+  document.querySelectorAll(".cr-nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+  document.querySelectorAll("[data-back-overview]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView("overview"));
+  });
+
+  // Theme toggles
+  document.getElementById("theme-toggle-cr")?.addEventListener("click", toggleTheme);
+  document.getElementById("sys-theme-btn")?.addEventListener("click", toggleTheme);
+
+  // Demo mode switch
+  const demoToggle = document.getElementById("demo-toggle");
+  const setDemoState = (enabled) => {
+    demoMode = Boolean(enabled);
+    if (demoToggle) demoToggle.checked = demoMode;
+    if (demoMode) {
+      demoStep = 0;
+      demoHistory = [];
+      demoAlerts = [];
+    }
+    updateDemoBadges();
+    refreshControlRoom();
+  };
+  demoToggle?.addEventListener("change", (e) => setDemoState(e.target.checked));
+  document.getElementById("sys-demo-btn")?.addEventListener("click", () => setDemoState(!demoMode));
+
+  // Model Info modal
+  const modal = document.getElementById("model-info-modal");
+  const openModal = () => {
+    populateModelInfoContainers();
+    modal?.classList.remove("hidden");
+  };
+  const closeModal = () => modal?.classList.add("hidden");
+  document.getElementById("btn-model-info")?.addEventListener("click", openModal);
+  document.getElementById("btn-close-modal")?.addEventListener("click", closeModal);
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !modal?.classList.contains("hidden")) closeModal();
   });
 
   // ESP32 RST & BOOT buttons
   document.getElementById("btn-rst")?.addEventListener("click", () => {
     const pwr = document.getElementById("hub-led-pwr");
-    const tx = document.getElementById("hub-led-tx");
     pwr?.classList.remove("on");
-    tx?.classList.add("on");
     window.setTimeout(() => {
       pwr?.classList.add("on");
       refreshControlRoom();
@@ -673,13 +1175,11 @@ function setupControlRoomButtons() {
     bootPulseUntil = Date.now() + 2600;
     document.getElementById("topology-stage")?.classList.add("is-live");
     window.setTimeout(() => {
-      if (!wiresLive) {
-        document.getElementById("topology-stage")?.classList.remove("is-live");
-      }
+      if (!wiresLive) document.getElementById("topology-stage")?.classList.remove("is-live");
     }, 2650);
   });
 
-  // Annunciator: LAMP TEST
+  // LAMP TEST (2 seconds)
   document.getElementById("btn-lamp-test")?.addEventListener("click", () => {
     isLampTesting = true;
     if (lampTestTimer) window.clearTimeout(lampTestTimer);
@@ -692,36 +1192,31 @@ function setupControlRoomButtons() {
     }, 2000);
   });
 
-  // Annunciator: MUTE BUZZER
-  const muteBtn = document.getElementById("btn-mute-buzzer");
+  // MUTE BUZZER (browser sound only)
   const syncMuteBtn = () => {
-    if (!muteBtn) return;
-    muteBtn.classList.toggle("is-active", alertMuted);
-    muteBtn.setAttribute("aria-pressed", String(alertMuted));
-    muteBtn.textContent = alertMuted ? "BUZZER MUTED" : "MUTE BUZZER";
+    const btn = document.getElementById("btn-mute-buzzer");
+    if (!btn) return;
+    btn.classList.toggle("is-active", alertMuted);
+    btn.setAttribute("aria-pressed", String(alertMuted));
+    btn.textContent = alertMuted ? "BUZZER MUTED" : "MUTE BUZZER";
   };
   syncMuteBtn();
-  muteBtn?.addEventListener("click", () => {
+  const handleMuteToggle = () => {
     alertMuted = !alertMuted;
     localStorage.setItem("aran-alert-muted", String(alertMuted));
     syncMuteBtn();
-  });
+  };
+  document.getElementById("btn-mute-buzzer")?.addEventListener("click", handleMuteToggle);
+  document.getElementById("sys-mute-btn")?.addEventListener("click", handleMuteToggle);
 
-  // Annunciator: ACKNOWLEDGE -> PATCH /api/alerts/{id}/acknowledge
-  document.getElementById("btn-acknowledge")?.addEventListener("click", async () => {
-    try {
-      const latestAlerts = await fetchJSON(`${API}/alerts?limit=50`);
-      const targets = latestAlerts.filter((a) => !a.acknowledged);
-      if (!targets.length) return;
-      await Promise.all(
-        targets.map((alert) => fetchJSON(`${API}/alerts/${alert.id}/acknowledge`, { method: "PATCH" }))
-      );
-      unackedAlerts = [];
-      previousDangerAlertId = null;
-      await refreshControlRoom();
-    } catch (error) {
-      console.error("Could not acknowledge alerts:", error);
-    }
+  // ACKNOWLEDGE buttons (overview + Alerts view)
+  document.getElementById("btn-acknowledge")?.addEventListener("click", () => acknowledgeAlerts(null));
+  document.getElementById("btn-view-ack-all")?.addEventListener("click", () => acknowledgeAlerts(null));
+  document.getElementById("alerts-view-tbody")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ack-id]");
+    if (!btn) return;
+    const id = Number(btn.dataset.ackId);
+    if (!Number.isNaN(id)) acknowledgeAlerts([id]);
   });
 }
 
@@ -740,30 +1235,6 @@ function startClock() {
 
 function sortOldestFirst(readings) {
   return [...readings].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-}
-
-function applyTheme() {
-  const theme = localStorage.getItem("aran-theme") || "light";
-  document.documentElement.dataset.theme = theme;
-  const button = document.getElementById("theme-toggle");
-  if (button) button.textContent = theme === "dark" ? "☀" : "☾";
-}
-
-function setupTheme() {
-  applyTheme();
-  document.getElementById("theme-toggle")?.addEventListener("click", () => {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    localStorage.setItem("aran-theme", next);
-    applyTheme();
-    if (historyChart) {
-      const dark = next === "dark";
-      historyChart.options.scales.x.ticks.color = dark ? "#a0ada5" : "#89948d";
-      historyChart.options.scales.y.ticks.color = dark ? "#a0ada5" : "#89948d";
-      historyChart.options.scales.x.grid.color = dark ? "#303d35" : "#eef1ee";
-      historyChart.options.scales.y.grid.color = dark ? "#303d35" : "#eef1ee";
-      historyChart.update("none");
-    }
-  });
 }
 
 function makeHistoryChart(canvas, datasets) {
@@ -792,8 +1263,8 @@ function makeHistoryChart(canvas, datasets) {
       interaction: { intersect: false, mode: "index" },
       plugins: { legend: { display: false } },
       scales: {
-        x: { grid: { display: false }, ticks: { color: dark ? "#a0ada5" : "#89948d", maxTicksLimit: 8, maxRotation: 0 } },
-        y: { min: 0, max: 100, grid: { color: dark ? "#303d35" : "#eef1ee" }, border: { display: false }, ticks: { color: dark ? "#a0ada5" : "#89948d", stepSize: 25, callback: (v) => `${v}%` } },
+        x: { grid: { display: false }, ticks: { color: dark ? "#b6c4bc" : "#56615b", maxTicksLimit: 8, maxRotation: 0 } },
+        y: { min: 0, max: 100, grid: { color: dark ? "#324038" : "#dce3dc" }, border: { display: false }, ticks: { color: dark ? "#b6c4bc" : "#56615b", stepSize: 25, callback: (v) => `${v}%` } },
       },
     },
   });
@@ -863,9 +1334,15 @@ async function loadHistory() {
   }
 }
 
+/* ==========================================================================
+   INITIALIZATION
+   ========================================================================== */
+
 function init() {
+  applyTheme();
+
   if (isHistoryPage) {
-    setupTheme();
+    document.getElementById("theme-toggle")?.addEventListener("click", toggleTheme);
     historyChart = makeHistoryChart(document.getElementById("history-chart"), [
       { label: "Soil moisture", color: chartColors.soil },
       { label: "Rain intensity", color: chartColors.rain },
@@ -881,8 +1358,9 @@ function init() {
     return;
   }
 
+  setupAudioUnlock();
   startClock();
-  setupControlRoomButtons();
+  setupControls();
   drawTopologyWires();
   startWireDotAnimation();
 

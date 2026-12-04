@@ -15,494 +15,726 @@
     <!-- 1. TOP TICKER BAR -->
     <header class="cr-ticker-bar">
       <div class="cr-ticker-brand">
-        <span class="cr-led cr-led-live" id="header-live-led"></span>
-        <span>ARAN // SYS</span>
+        <span class="cr-led cr-led-live" id="header-live-led" role="status" aria-label="Server live status indicator"></span>
+        <span>ARAN // CTRL</span>
       </div>
-      <div class="cr-ticker-viewport" aria-label="System banner">
+
+      <div class="cr-ticker-viewport" aria-label="System marquee">
         <div class="cr-ticker-track">
-          <span>ARAN - IoT-Based Landslide Monitoring and Wireless Alert System &nbsp;&nbsp;◆&nbsp;&nbsp; ESP32 EDGE COMPUTE HUB &amp; RANDOM FOREST RISK ENGINE &nbsp;&nbsp;◆&nbsp;&nbsp; REAL-TIME SLOPE TELEMETRY &amp; WIRELESS ALERT SYSTEM &nbsp;&nbsp;◆&nbsp;&nbsp;</span>
-          <span aria-hidden="true">ARAN - IoT-Based Landslide Monitoring and Wireless Alert System &nbsp;&nbsp;◆&nbsp;&nbsp; ESP32 EDGE COMPUTE HUB &amp; RANDOM FOREST RISK ENGINE &nbsp;&nbsp;◆&nbsp;&nbsp; REAL-TIME SLOPE TELEMETRY &amp; WIRELESS ALERT SYSTEM &nbsp;&nbsp;◆&nbsp;&nbsp;</span>
+          <span>ARAN - IoT-Based Landslide Monitoring and Wireless Alert System &nbsp;&nbsp;◆&nbsp;&nbsp; ESP32 EDGE COMPUTE HUB &amp; RANDOM FOREST RISK ENGINE &nbsp;&nbsp;◆&nbsp;&nbsp; REAL-TIME SLOPE TELEMETRY &nbsp;&nbsp;◆&nbsp;&nbsp;</span>
+          <span aria-hidden="true">ARAN - IoT-Based Landslide Monitoring and Wireless Alert System &nbsp;&nbsp;◆&nbsp;&nbsp; ESP32 EDGE COMPUTE HUB &amp; RANDOM FOREST RISK ENGINE &nbsp;&nbsp;◆&nbsp;&nbsp; REAL-TIME SLOPE TELEMETRY &nbsp;&nbsp;◆&nbsp;&nbsp;</span>
         </div>
       </div>
+
       <div class="cr-ticker-meta">
+        <span class="cr-demo-badge hidden" data-demo-badge aria-live="polite">DEMO DATA</span>
+        <label class="cr-demo-switch" for="demo-toggle" title="Toggle simulated demo mode">
+          <input type="checkbox" id="demo-toggle" aria-label="Enable demo mode">
+          <span class="cr-switch-slider" aria-hidden="true"></span>
+          <span class="cr-switch-label">DEMO MODE</span>
+        </label>
+        <button type="button" class="cr-icon-btn" id="theme-toggle-cr" aria-label="Toggle light and dark theme" title="Toggle light/dark theme">☀</button>
         <span class="cr-meta-pill" id="poll-badge">1s POLL</span>
-        <span class="cr-clock" id="cr-clock">--:--:--</span>
+        <span class="cr-clock" id="cr-clock" aria-label="Current local time">--:--:--</span>
         <a class="cr-history-link" href="/history" title="Open Sensor History Archive">HISTORY ↗</a>
       </div>
     </header>
 
-    <!-- MAIN SINGLE-SCREEN GRID -->
-    <main class="cr-main">
-      <!-- TOP ROW: LEFT COLUMN | CENTRE NODE DIAGRAM | RIGHT COLUMN -->
-      <section class="cr-top-row">
-        <!-- 2. LEFT COLUMN -->
-        <aside class="cr-col-left">
-          <!-- Terracotta-Red Navigation Card -->
-          <section class="cr-panel cr-nav-card" id="panel-nav">
-            <div class="cr-nav-head">
-              <span class="cr-nav-title">CONTROL CONSOLE</span>
-              <span class="cr-nav-unit">UNIT-01</span>
-            </div>
-            <nav class="cr-nav-grid" aria-label="Control console sections">
-              <button type="button" class="cr-nav-btn active" data-focus="overview">OVERVIEW</button>
-              <button type="button" class="cr-nav-btn" data-focus="sensor-node">SENSOR NODE</button>
-              <button type="button" class="cr-nav-btn" data-focus="communication">COMMUNICATION</button>
-              <button type="button" class="cr-nav-btn" data-focus="ai-engine">AI ENGINE</button>
-              <button type="button" class="cr-nav-btn" data-focus="alerts">ALERTS</button>
-              <button type="button" class="cr-nav-btn" data-focus="system">SYSTEM</button>
-            </nav>
-          </section>
+    <!-- MAIN CONTROL-ROOM WORKSPACE -->
+    <div class="cr-workspace">
+      <!-- PERSISTENT LEFT SIDEBAR COLUMN -->
+      <aside class="cr-col-left" aria-label="Navigation and system readiness">
+        <!-- Terracotta-Red Navigation Card -->
+        <section class="cr-panel cr-nav-card" id="panel-nav">
+          <div class="cr-nav-head">
+            <span class="cr-nav-title">CONTROL CONSOLE</span>
+            <span class="cr-nav-unit">UNIT-01</span>
+          </div>
+          <nav class="cr-nav-grid" aria-label="Dashboard views">
+            <button type="button" class="cr-nav-btn active" data-view="overview" aria-pressed="true">OVERVIEW</button>
+            <button type="button" class="cr-nav-btn" data-view="sensor-node" aria-pressed="false">SENSOR NODE</button>
+            <button type="button" class="cr-nav-btn" data-view="communication" aria-pressed="false">COMMUNICATION</button>
+            <button type="button" class="cr-nav-btn" data-view="ai-engine" aria-pressed="false">AI ENGINE</button>
+            <button type="button" class="cr-nav-btn" data-view="alerts" aria-pressed="false">ALERTS</button>
+            <button type="button" class="cr-nav-btn" data-view="system" aria-pressed="false">SYSTEM</button>
+          </nav>
+        </section>
 
-          <!-- Status List -->
-          <section class="cr-panel cr-status-panel" id="panel-status" data-zone="system communication">
-            <div class="cr-panel-head">
-              <span class="cr-label">SYSTEM STATUS</span>
-              <span class="cr-subtag" id="status-summary-tag">CHECKING</span>
-            </div>
-            <ul class="cr-status-list">
-              <li>
-                <span class="cr-status-name">SYSTEM POWER</span>
-                <span class="cr-tag cr-tag-online" id="tag-power">ONLINE</span>
-              </li>
-              <li>
-                <span class="cr-status-name">NODE_01</span>
-                <span class="cr-tag cr-tag-waiting" id="tag-node">WAITING</span>
-              </li>
-              <li>
-                <span class="cr-status-name">WI-FI</span>
-                <span class="cr-tag cr-tag-waiting" id="tag-wifi">WAITING</span>
-              </li>
-              <li>
-                <span class="cr-status-name">SERVER</span>
-                <span class="cr-tag cr-tag-waiting" id="tag-server">WAITING</span>
-              </li>
-            </ul>
-          </section>
+        <!-- Status List -->
+        <section class="cr-panel cr-status-panel" id="panel-status">
+          <div class="cr-panel-head">
+            <span class="cr-label">SYSTEM STATUS</span>
+            <span class="cr-subtag" id="status-summary-tag">CHECKING</span>
+          </div>
+          <ul class="cr-status-list">
+            <li>
+              <span class="cr-status-name">SYSTEM POWER</span>
+              <span class="cr-tag cr-tag-online" id="tag-power">ONLINE</span>
+            </li>
+            <li>
+              <span class="cr-status-name">NODE_01</span>
+              <span class="cr-tag cr-tag-waiting" id="tag-node">WAITING</span>
+            </li>
+            <li>
+              <span class="cr-status-name">WI-FI</span>
+              <span class="cr-tag cr-tag-waiting" id="tag-wifi">WAITING</span>
+            </li>
+            <li>
+              <span class="cr-status-name">SERVER</span>
+              <span class="cr-tag cr-tag-waiting" id="tag-server">WAITING</span>
+            </li>
+          </ul>
+        </section>
 
-          <!-- Round SAFETY RISK ASSESSMENT Gauge -->
-          <section class="cr-panel cr-risk-panel" id="panel-risk" data-zone="overview ai-engine">
-            <div class="cr-panel-head">
-              <span class="cr-label">SAFETY RISK ASSESSMENT</span>
+        <!-- Round SAFETY RISK ASSESSMENT Gauge -->
+        <section class="cr-panel cr-risk-panel" id="panel-risk">
+          <div class="cr-panel-head">
+            <span class="cr-label">SAFETY RISK ASSESSMENT</span>
+            <div class="cr-head-badges">
+              <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
               <span class="cr-subtag" id="risk-device-tag">NO DATA</span>
             </div>
-            <div class="cr-risk-gauge-wrap">
-              <svg class="cr-risk-svg" viewBox="0 0 220 148" aria-label="Safety risk assessment analog gauge">
-                <defs>
-                  <radialGradient id="riskFaceGrad" cx="50%" cy="62%" r="60%">
-                    <stop offset="0%" stop-color="#f8f3e8"/>
-                    <stop offset="82%" stop-color="#e5dcc8"/>
-                    <stop offset="100%" stop-color="#cfc3ab"/>
-                  </radialGradient>
-                </defs>
-                <!-- Bezel & dial face -->
-                <path d="M 22 122 A 88 88 0 0 1 198 122 L 184 128 A 74 74 0 0 0 36 128 Z" fill="#c9bea8" stroke="#9e927c" stroke-width="1.2"/>
-                <path d="M 28 122 A 82 82 0 0 1 192 122 L 192 136 L 28 136 Z" fill="url(#riskFaceGrad)" stroke="#a79c86" stroke-width="1.2"/>
-                <!-- Colored zone arcs: NORMAL (180..120), WATCH (120..60), DANGER (60..0) -->
-                <path d="M 38 118 A 72 72 0 0 1 74 56" fill="none" stroke="#2d8a5a" stroke-width="10" stroke-linecap="butt"/>
-                <path d="M 76 54 A 72 72 0 0 1 144 54" fill="none" stroke="#d8891d" stroke-width="10" stroke-linecap="butt"/>
-                <path d="M 146 56 A 72 72 0 0 1 182 118" fill="none" stroke="#c8372d" stroke-width="10" stroke-linecap="butt"/>
-                <!-- Zone labels -->
-                <text x="50" y="96" class="gauge-zone-txt" fill="#1e6a43" transform="rotate(-38 50 96)">NORMAL</text>
-                <text x="110" y="40" class="gauge-zone-txt" text-anchor="middle" fill="#a25f08">WATCH</text>
-                <text x="170" y="96" class="gauge-zone-txt" text-anchor="end" fill="#9c221a" transform="rotate(38 170 96)">DANGER</text>
-                <!-- Tick marks -->
-                <g stroke="#5b5346" stroke-width="1.4" opacity="0.7">
-                  <line x1="34" y1="118" x2="43" y2="118"/>
-                  <line x1="56" y1="67" x2="63" y2="73"/>
-                  <line x1="110" y1="45" x2="110" y2="54"/>
-                  <line x1="164" y1="67" x2="157" y2="73"/>
-                  <line x1="186" y1="118" x2="177" y2="118"/>
-                </g>
-                <!-- Needle pivoting at (110, 118) -->
-                <g id="risk-needle" class="cr-needle" transform="rotate(-85 110 118)">
-                  <polygon points="107,118 110,48 113,118" fill="#23272a"/>
-                  <polygon points="109,118 110,48 111,118" fill="#c8372d"/>
-                </g>
-                <circle cx="110" cy="118" r="9" fill="#32373c" stroke="#8f8574" stroke-width="2"/>
-                <circle cx="110" cy="118" r="3.5" fill="#d9cbb3"/>
-              </svg>
-              <div class="cr-risk-readout">
-                <span class="cr-risk-pill state-waiting" id="risk-badge">WAITING</span>
-                <span class="cr-risk-conf" id="risk-conf-text">NO DATA</span>
-              </div>
-            </div>
-          </section>
-        </aside>
-
-        <!-- 3. CENTRE NODE DIAGRAM -->
-        <section class="cr-panel cr-topology-panel" id="panel-topology" data-zone="overview sensor-node">
-          <div class="cr-panel-head">
-            <span class="cr-label">SENSOR NODE TOPOLOGY // WIRE TELEMETRY</span>
-            <span class="cr-subtag" id="topo-state-tag">WAITING FOR LINK</span>
           </div>
-          <div class="cr-topology-stage" id="topology-stage">
-            <!-- Dynamic SVG curved colored wires & glowing packet dots -->
-            <svg class="cr-wires-svg" id="wires-svg" aria-hidden="true">
+          <div class="cr-risk-gauge-wrap">
+            <svg class="cr-risk-svg" viewBox="0 0 220 144" role="img" aria-label="Safety risk assessment analog gauge showing NORMAL, WATCH, or DANGER">
               <defs>
-                <filter id="dotGlow" x="-60%" y="-60%" width="220%" height="220%">
-                  <feGaussianBlur stdDeviation="2.5" result="blur"/>
-                  <feMerge>
-                    <feMergeNode in="blur"/>
-                    <feMergeNode in="SourceGraphic"/>
-                  </feMerge>
-                </filter>
+                <radialGradient id="riskFaceGrad" cx="50%" cy="62%" r="60%">
+                  <stop offset="0%" stop-color="#f8f3e8"/>
+                  <stop offset="82%" stop-color="#e5dcc8"/>
+                  <stop offset="100%" stop-color="#cfc3ab"/>
+                </radialGradient>
               </defs>
-              <!-- Base shadow / sheath paths -->
-              <path id="wire-tilt-bg" class="wire-bg" d=""/>
-              <path id="wire-soil-bg" class="wire-bg" d=""/>
-              <path id="wire-rain-bg" class="wire-bg" d=""/>
-              <path id="wire-turb-bg" class="wire-bg" d=""/>
-              <!-- Colored signal paths -->
-              <path id="wire-tilt" class="wire-fg wire-tilt" d=""/>
-              <path id="wire-soil" class="wire-fg wire-soil" d=""/>
-              <path id="wire-rain" class="wire-fg wire-rain" d=""/>
-              <path id="wire-turb" class="wire-fg wire-turb" d=""/>
-              <!-- Moving glowing dots along wires -->
-              <circle id="dot-tilt" r="4" fill="#ffb35c" filter="url(#dotGlow)" class="wire-dot"/>
-              <circle id="dot-soil" r="4" fill="#5ce8a4" filter="url(#dotGlow)" class="wire-dot"/>
-              <circle id="dot-rain" r="4" fill="#5ec2ff" filter="url(#dotGlow)" class="wire-dot"/>
-              <circle id="dot-turb" r="4" fill="#c79bff" filter="url(#dotGlow)" class="wire-dot"/>
+              <path d="M 22 120 A 88 88 0 0 1 198 120 L 184 126 A 74 74 0 0 0 36 126 Z" fill="#c9bea8" stroke="#8c7f68" stroke-width="1.2"/>
+              <path d="M 28 120 A 82 82 0 0 1 192 120 L 192 134 L 28 134 Z" fill="url(#riskFaceGrad)" stroke="#9a8e77" stroke-width="1.2"/>
+              <path d="M 38 116 A 72 72 0 0 1 74 54" fill="none" stroke="#268555" stroke-width="10" stroke-linecap="butt"/>
+              <path d="M 76 52 A 72 72 0 0 1 144 52" fill="none" stroke="#d98916" stroke-width="10" stroke-linecap="butt"/>
+              <path d="M 146 54 A 72 72 0 0 1 182 116" fill="none" stroke="#c8372d" stroke-width="10" stroke-linecap="butt"/>
+              <text x="50" y="94" class="gauge-zone-txt" fill="#175937" transform="rotate(-38 50 94)">NORMAL</text>
+              <text x="110" y="39" class="gauge-zone-txt" text-anchor="middle" fill="#8f5306">WATCH</text>
+              <text x="170" y="94" class="gauge-zone-txt" text-anchor="end" fill="#8e1d15" transform="rotate(38 170 94)">DANGER</text>
+              <g id="risk-needle" class="cr-needle" transform="rotate(-85 110 116)">
+                <polygon points="107,116 110,46 113,116" fill="#23272a"/>
+                <polygon points="109,116 110,46 111,116" fill="#c8372d"/>
+              </g>
+              <circle cx="110" cy="116" r="9" fill="#2d3237" stroke="#857b6a" stroke-width="2"/>
+              <circle cx="110" cy="116" r="3.5" fill="#e6dac4"/>
             </svg>
+            <div class="cr-risk-readout">
+              <span class="cr-risk-pill state-waiting" id="risk-badge">WAITING</span>
+              <span class="cr-risk-conf" id="risk-conf-text">NO DATA</span>
+            </div>
+          </div>
+        </section>
+      </aside>
 
-            <!-- Sensor Card 1: MPU6050 TILT (Top-Left) -->
-            <article class="cr-sensor-node node-tilt" id="node-tilt">
-              <div class="cr-node-head">
-                <span class="cr-node-title">MPU6050 TILT</span>
-                <span class="cr-led cr-led-tilt" id="led-node-tilt"></span>
-              </div>
-              <div class="cr-node-val" id="node-tilt-val">NO DATA</div>
-              <div class="cr-node-foot">
-                <span>I2C · 0x68</span>
-                <span id="node-tilt-state">WAITING</span>
-              </div>
-            </article>
-
-            <!-- Sensor Card 2: RAIN (Top-Right) -->
-            <article class="cr-sensor-node node-rain" id="node-rain">
-              <div class="cr-node-head">
-                <span class="cr-node-title">RAIN</span>
-                <span class="cr-led cr-led-rain" id="led-node-rain"></span>
-              </div>
-              <div class="cr-node-val" id="node-rain-val">NO DATA</div>
-              <div class="cr-node-foot">
-                <span>ADC · CH1</span>
-                <span id="node-rain-state">WAITING</span>
-              </div>
-            </article>
-
-            <!-- Centre Dark ESP32 Hub -->
-            <div class="cr-esp-hub" id="esp-hub">
-              <div class="cr-esp-pins-top" aria-hidden="true">
-                <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-              </div>
-              <div class="cr-esp-body">
-                <div class="cr-esp-top-bar">
-                  <span class="cr-esp-chip-id">ESP32-WROOM</span>
-                  <span class="cr-esp-leds">
-                    <i class="cr-hub-led pwr on" id="hub-led-pwr" title="Power"></i>
-                    <i class="cr-hub-led tx" id="hub-led-tx" title="Packet RX/TX"></i>
-                    <i class="cr-hub-led ml" id="hub-led-ml" title="ML Inference"></i>
-                  </span>
+      <!-- MAIN VIEW CONTAINER -->
+      <main class="cr-views-host">
+        <!-- VIEW 1: OVERVIEW (Default single-screen control room) -->
+        <section class="cr-view active" id="view-overview" aria-label="Control room overview">
+          <div class="cr-overview-top">
+            <!-- CENTRE: NODE DIAGRAM + LIVE TREND CHART -->
+            <section class="cr-panel cr-topology-panel" id="panel-topology">
+              <div class="cr-panel-head">
+                <span class="cr-label">SENSOR NODE TOPOLOGY &amp; LIVE TREND</span>
+                <div class="cr-head-badges">
+                  <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                  <span class="cr-subtag" id="topo-state-tag">WAITING FOR LINK</span>
                 </div>
-                <div class="cr-esp-emblem">
-                  <div class="cr-esp-silicon">
-                    <span>RF-CORE</span>
-                    <small id="hub-device-id">WAITING</small>
+              </div>
+
+              <!-- Node Diagram -->
+              <div class="cr-topology-stage" id="topology-stage">
+                <svg class="cr-wires-svg" id="wires-svg" aria-hidden="true">
+                  <defs>
+                    <filter id="dotGlow" x="-60%" y="-60%" width="220%" height="220%">
+                      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+                      <feMerge>
+                        <feMergeNode in="blur"/>
+                        <feMergeNode in="SourceGraphic"/>
+                      </feMerge>
+                    </filter>
+                  </defs>
+                  <path id="wire-tilt-bg" class="wire-bg" d=""/>
+                  <path id="wire-soil-bg" class="wire-bg" d=""/>
+                  <path id="wire-rain-bg" class="wire-bg" d=""/>
+                  <path id="wire-turb-bg" class="wire-bg" d=""/>
+                  <path id="wire-tilt" class="wire-fg wire-tilt" d=""/>
+                  <path id="wire-soil" class="wire-fg wire-soil" d=""/>
+                  <path id="wire-rain" class="wire-fg wire-rain" d=""/>
+                  <path id="wire-turb" class="wire-fg wire-turb" d=""/>
+                  <circle id="dot-tilt" r="4.5" fill="#ffb35c" filter="url(#dotGlow)" class="wire-dot"/>
+                  <circle id="dot-soil" r="4.5" fill="#5ce8a4" filter="url(#dotGlow)" class="wire-dot"/>
+                  <circle id="dot-rain" r="4.5" fill="#5ec2ff" filter="url(#dotGlow)" class="wire-dot"/>
+                  <circle id="dot-turb" r="4.5" fill="#c79bff" filter="url(#dotGlow)" class="wire-dot"/>
+                </svg>
+
+                <!-- Sensor Card 1: MPU6050 TILT -->
+                <article class="cr-sensor-node node-tilt" id="node-tilt">
+                  <div class="cr-node-head">
+                    <span class="cr-node-title">MPU6050 TILT</span>
+                    <span class="cr-led cr-led-tilt" id="led-node-tilt" role="status" aria-label="MPU6050 tilt sensor status lamp"></span>
+                  </div>
+                  <div class="cr-node-val is-waiting" id="node-tilt-val">NO DATA</div>
+                  <div class="cr-node-foot">
+                    <span>TILT DEG</span>
+                    <span id="node-tilt-state">WAITING</span>
+                  </div>
+                </article>
+
+                <!-- Sensor Card 2: RAIN -->
+                <article class="cr-sensor-node node-rain" id="node-rain">
+                  <div class="cr-node-head">
+                    <span class="cr-node-title">RAIN</span>
+                    <span class="cr-led cr-led-rain" id="led-node-rain" role="status" aria-label="Rain sensor status lamp"></span>
+                  </div>
+                  <div class="cr-node-val is-waiting" id="node-rain-val">NO DATA</div>
+                  <div class="cr-node-foot">
+                    <span>RAIN %</span>
+                    <span id="node-rain-state">WAITING</span>
+                  </div>
+                </article>
+
+                <!-- Larger Centre Dark ESP32 Hub -->
+                <div class="cr-esp-hub" id="esp-hub">
+                  <div class="cr-esp-pins-top" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                  <div class="cr-esp-body">
+                    <div class="cr-esp-top-bar">
+                      <span class="cr-esp-chip-id">ESP32-WROOM-32</span>
+                      <span class="cr-esp-leds">
+                        <i class="cr-hub-led pwr on" id="hub-led-pwr" role="status" aria-label="Hub power LED"></i>
+                        <i class="cr-hub-led tx" id="hub-led-tx" role="status" aria-label="Hub packet activity LED"></i>
+                        <i class="cr-hub-led ml" id="hub-led-ml" role="status" aria-label="Hub ML inference LED"></i>
+                      </span>
+                    </div>
+                    <div class="cr-esp-emblem">
+                      <div class="cr-esp-silicon">
+                        <span>RF-CORE · NODE</span>
+                        <small id="hub-device-id">WAITING</small>
+                      </div>
+                    </div>
+                    <div class="cr-esp-title">EDGE COMPUTE HUB</div>
+                    <div class="cr-esp-actions">
+                      <button type="button" class="cr-chip-btn" id="btn-rst" title="Refresh telemetry poll">RST</button>
+                      <button type="button" class="cr-chip-btn" id="btn-boot" title="Pulse link wires">BOOT</button>
+                    </div>
+                  </div>
+                  <div class="cr-esp-pins-bottom" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
                   </div>
                 </div>
-                <div class="cr-esp-title">EDGE COMPUTE HUB</div>
-                <div class="cr-esp-actions">
-                  <button type="button" class="cr-chip-btn" id="btn-rst" title="Reset node telemetry poll">RST</button>
-                  <button type="button" class="cr-chip-btn" id="btn-boot" title="Pulse link diagnostic">BOOT</button>
+
+                <!-- Sensor Card 3: SOIL MOISTURE -->
+                <article class="cr-sensor-node node-soil" id="node-soil">
+                  <div class="cr-node-head">
+                    <span class="cr-node-title">SOIL MOISTURE</span>
+                    <span class="cr-led cr-led-soil" id="led-node-soil" role="status" aria-label="Soil moisture sensor status lamp"></span>
+                  </div>
+                  <div class="cr-node-val is-waiting" id="node-soil-val">NO DATA</div>
+                  <div class="cr-node-foot">
+                    <span>SOIL %</span>
+                    <span id="node-soil-state">WAITING</span>
+                  </div>
+                </article>
+
+                <!-- Sensor Card 4: TURBIDITY -->
+                <article class="cr-sensor-node node-turb" id="node-turb">
+                  <div class="cr-node-head">
+                    <span class="cr-node-title">TURBIDITY</span>
+                    <span class="cr-led cr-led-turb" id="led-node-turb" role="status" aria-label="Turbidity sensor status lamp"></span>
+                  </div>
+                  <div class="cr-node-val is-waiting" id="node-turb-val">NO DATA</div>
+                  <div class="cr-node-foot">
+                    <span>TURB %</span>
+                    <span id="node-turb-state">WAITING</span>
+                  </div>
+                </article>
+              </div>
+
+              <!-- Live Trend Chart (Last 60 Readings + Thresholds at 70, 50, 5, 60) -->
+              <div class="cr-trend-box">
+                <div class="cr-trend-head">
+                  <span class="cr-trend-title">LIVE SENSOR TREND (LAST 60 READINGS)</span>
+                  <div class="cr-trend-legend">
+                    <span><i class="leg-soil"></i>Soil (≥70)</span>
+                    <span><i class="leg-rain"></i>Rain (≥50)</span>
+                    <span><i class="leg-turb"></i>Turb (≥60)</span>
+                    <span><i class="leg-tilt"></i>Tilt° (≥5)</span>
+                  </div>
+                </div>
+                <div class="cr-trend-svg-wrap">
+                  <svg id="trend-chart-svg" viewBox="0 0 640 132" preserveAspectRatio="none" role="img" aria-label="Live sensor trend chart for last 60 readings with threshold lines at 70, 50, 60, and 5">
+                    <!-- Grid & Threshold lines rendered in SVG -->
+                    <g id="trend-grid"></g>
+                    <g id="trend-thresholds"></g>
+                    <g id="trend-paths"></g>
+                  </svg>
+                  <div class="cr-trend-empty" id="trend-empty-msg">WAITING FOR SENSOR STREAM (NO DATA)</div>
                 </div>
               </div>
-              <div class="cr-esp-pins-bottom" aria-hidden="true">
-                <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-              </div>
-            </div>
+            </section>
 
-            <!-- Sensor Card 3: SOIL MOISTURE (Bottom-Left) -->
-            <article class="cr-sensor-node node-soil" id="node-soil">
-              <div class="cr-node-head">
-                <span class="cr-node-title">SOIL MOISTURE</span>
-                <span class="cr-led cr-led-soil" id="led-node-soil"></span>
-              </div>
-              <div class="cr-node-val" id="node-soil-val">NO DATA</div>
-              <div class="cr-node-foot">
-                <span>ADC · CH0</span>
-                <span id="node-soil-state">WAITING</span>
-              </div>
-            </article>
+            <!-- RIGHT COLUMN: 4 SMALL GAUGES, 2 BAR METERS, DARK TELEMETRY TERMINAL -->
+            <aside class="cr-col-right">
+              <!-- Four Small Round Gauges -->
+              <section class="cr-panel cr-mini-gauges-panel" id="panel-gauges">
+                <div class="cr-panel-head">
+                  <span class="cr-label">ANALOG DIALS</span>
+                  <span class="cr-subtag" id="dial-state-tag">NO DATA</span>
+                </div>
+                <div class="cr-mini-gauges-grid">
+                  <!-- Gauge: SOIL (thresholds 50 / 70) -->
+                  <div class="cr-mini-gauge" id="gauge-card-soil">
+                    <svg viewBox="0 0 110 78" class="cr-dial-svg" role="img" aria-label="Soil moisture analog dial">
+                      <circle cx="55" cy="50" r="36" fill="#efe7d6" stroke="#9e917a" stroke-width="2"/>
+                      <!-- Green 0..50%, Yellow 50..70%, Red 70..100% -->
+                      <path d="M 27.3 66 A 32 32 0 0 1 55 18" fill="none" stroke="#288858" stroke-width="6"/>
+                      <path d="M 55 18 A 32 32 0 0 1 74.7 24.8" fill="none" stroke="#d9941a" stroke-width="6"/>
+                      <path d="M 74.7 24.8 A 32 32 0 0 1 82.7 66" fill="none" stroke="#c8372d" stroke-width="6"/>
+                      <g id="needle-soil" class="cr-needle" transform="rotate(-120 55 50)">
+                        <polygon points="53.5,50 55,21 56.5,50" fill="#23272a"/>
+                      </g>
+                      <circle cx="55" cy="50" r="4.5" fill="#2c3135"/>
+                    </svg>
+                    <div class="cr-dial-readout">
+                      <span class="cr-dial-name">SOIL</span>
+                      <strong id="gauge-soil-val">NO DATA</strong>
+                    </div>
+                  </div>
+                  <!-- Gauge: RAIN (thresholds 35 / 50) -->
+                  <div class="cr-mini-gauge" id="gauge-card-rain">
+                    <svg viewBox="0 0 110 78" class="cr-dial-svg" role="img" aria-label="Rain intensity analog dial">
+                      <circle cx="55" cy="50" r="36" fill="#efe7d6" stroke="#9e917a" stroke-width="2"/>
+                      <path d="M 27.3 66 A 32 32 0 0 1 40.3 21.6" fill="none" stroke="#288858" stroke-width="6"/>
+                      <path d="M 40.3 21.6 A 32 32 0 0 1 55 18" fill="none" stroke="#d9941a" stroke-width="6"/>
+                      <path d="M 55 18 A 32 32 0 0 1 82.7 66" fill="none" stroke="#c8372d" stroke-width="6"/>
+                      <g id="needle-rain" class="cr-needle" transform="rotate(-120 55 50)">
+                        <polygon points="53.5,50 55,21 56.5,50" fill="#23272a"/>
+                      </g>
+                      <circle cx="55" cy="50" r="4.5" fill="#2c3135"/>
+                    </svg>
+                    <div class="cr-dial-readout">
+                      <span class="cr-dial-name">RAIN</span>
+                      <strong id="gauge-rain-val">NO DATA</strong>
+                    </div>
+                  </div>
+                  <!-- Gauge: TILT (0..45 deg; green < 2.5, yellow 2.5..5, red >= 5) -->
+                  <div class="cr-mini-gauge" id="gauge-card-tilt">
+                    <svg viewBox="0 0 110 78" class="cr-dial-svg" role="img" aria-label="Tilt angle analog dial">
+                      <circle cx="55" cy="50" r="36" fill="#efe7d6" stroke="#9e917a" stroke-width="2"/>
+                      <path d="M 27.3 66 A 32 32 0 0 1 23.6 43.9" fill="none" stroke="#288858" stroke-width="6"/>
+                      <path d="M 23.6 43.9 A 32 32 0 0 1 26.1 36.2" fill="none" stroke="#d9941a" stroke-width="6"/>
+                      <path d="M 26.1 36.2 A 32 32 0 1 1 82.7 66" fill="none" stroke="#c8372d" stroke-width="6"/>
+                      <g id="needle-tilt" class="cr-needle" transform="rotate(-120 55 50)">
+                        <polygon points="53.5,50 55,21 56.5,50" fill="#23272a"/>
+                      </g>
+                      <circle cx="55" cy="50" r="4.5" fill="#2c3135"/>
+                    </svg>
+                    <div class="cr-dial-readout">
+                      <span class="cr-dial-name">TILT</span>
+                      <strong id="gauge-tilt-val">NO DATA</strong>
+                    </div>
+                  </div>
+                  <!-- Gauge: TURBIDITY (thresholds 40 / 60) -->
+                  <div class="cr-mini-gauge" id="gauge-card-turb">
+                    <svg viewBox="0 0 110 78" class="cr-dial-svg" role="img" aria-label="Turbidity analog dial">
+                      <circle cx="55" cy="50" r="36" fill="#efe7d6" stroke="#9e917a" stroke-width="2"/>
+                      <path d="M 27.3 66 A 32 32 0 0 1 44.5 19.8" fill="none" stroke="#288858" stroke-width="6"/>
+                      <path d="M 44.5 19.8 A 32 32 0 0 1 65.5 19.8" fill="none" stroke="#d9941a" stroke-width="6"/>
+                      <path d="M 65.5 19.8 A 32 32 0 0 1 82.7 66" fill="none" stroke="#c8372d" stroke-width="6"/>
+                      <g id="needle-turb" class="cr-needle" transform="rotate(-120 55 50)">
+                        <polygon points="53.5,50 55,21 56.5,50" fill="#23272a"/>
+                      </g>
+                      <circle cx="55" cy="50" r="4.5" fill="#2c3135"/>
+                    </svg>
+                    <div class="cr-dial-readout">
+                      <span class="cr-dial-name">TURB</span>
+                      <strong id="gauge-turb-val">NO DATA</strong>
+                    </div>
+                  </div>
+                </div>
+              </section>
 
-            <!-- Sensor Card 4: TURBIDITY (Bottom-Right) -->
-            <article class="cr-sensor-node node-turb" id="node-turb">
-              <div class="cr-node-head">
-                <span class="cr-node-title">TURBIDITY</span>
-                <span class="cr-led cr-led-turb" id="led-node-turb"></span>
-              </div>
-              <div class="cr-node-val" id="node-turb-val">NO DATA</div>
-              <div class="cr-node-foot">
-                <span>ADC · CH2</span>
-                <span id="node-turb-state">WAITING</span>
-              </div>
-            </article>
+              <!-- Two Bar Meters: METER (RSSI) & NETWORK (API Latency) -->
+              <section class="cr-panel cr-meters-panel" id="panel-meters">
+                <div class="cr-meter-row">
+                  <div class="cr-meter-head">
+                    <span class="cr-label">METER · WI-FI RSSI</span>
+                    <strong class="cr-mono-val" id="rssi-meter-val">--</strong>
+                  </div>
+                  <div class="cr-led-bar" id="rssi-segments" role="meter" aria-label="Wi-Fi signal strength meter" aria-valuemin="-100" aria-valuemax="-30" aria-valuenow="-100">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+                <div class="cr-meter-row">
+                  <div class="cr-meter-head">
+                    <span class="cr-label">NETWORK · API LATENCY</span>
+                    <strong class="cr-mono-val" id="net-meter-val">--</strong>
+                  </div>
+                  <div class="cr-led-bar" id="net-segments" role="meter" aria-label="Network API health meter" aria-valuemin="0" aria-valuemax="12" aria-valuenow="0">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Dark ESP32 EDGE NODE SYSTEM TELEMETRY Terminal -->
+              <section class="cr-panel cr-terminal-panel" id="panel-terminal">
+                <div class="cr-terminal-head">
+                  <span class="cr-terminal-title">ESP32 EDGE NODE SYSTEM TELEMETRY</span>
+                  <div class="cr-head-badges">
+                    <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                    <span class="cr-terminal-dot" id="term-dot" role="status" aria-label="Telemetry stream status"></span>
+                  </div>
+                </div>
+                <div class="cr-terminal-body" id="telemetry-terminal">
+                  <div class="cr-term-line"><span>CPU</span><strong id="term-cpu">--</strong></div>
+                  <div class="cr-term-line"><span>RAM HEAP</span><strong id="term-ram">--</strong></div>
+                  <div class="cr-term-line"><span>ADC</span><strong id="term-adc">--</strong></div>
+                  <div class="cr-term-line"><span>I2C</span><strong id="term-i2c">--</strong></div>
+                  <div class="cr-term-line"><span>UART</span><strong id="term-uart">--</strong></div>
+                  <div class="cr-term-line"><span>UPTIME</span><strong id="term-uptime">--</strong></div>
+                  <div class="cr-term-line"><span>WI-FI RSSI</span><strong id="term-rssi">--</strong></div>
+                  <div class="cr-term-line"><span>LAST PKT</span><strong id="term-packet">WAITING</strong></div>
+                </div>
+              </section>
+            </aside>
           </div>
+
+          <!-- BOTTOM ROW: AI ENGINE | RULE CHECK | WARNING AND ANNUNCIATOR MATRIX -->
+          <section class="cr-overview-bottom">
+            <!-- 4. ARAN AI - INTELLIGENCE ENGINE -->
+            <section class="cr-panel cr-ai-panel" id="panel-ai">
+              <div class="cr-panel-head">
+                <span class="cr-label">ARAN AI - INTELLIGENCE ENGINE</span>
+                <div class="cr-head-badges">
+                  <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                  <button type="button" class="cr-mini-btn" id="btn-model-info">Model info</button>
+                </div>
+              </div>
+              <div class="cr-ai-stats">
+                <div class="cr-ai-stat">
+                  <span>MODEL</span>
+                  <strong id="ai-model-name">--</strong>
+                </div>
+                <div class="cr-ai-stat">
+                  <span>PREDICTED CLASS</span>
+                  <strong id="ai-risk" class="txt-waiting">WAITING</strong>
+                </div>
+                <div class="cr-ai-stat">
+                  <span>CONFIDENCE</span>
+                  <strong id="ai-confidence">--</strong>
+                </div>
+                <div class="cr-ai-stat">
+                  <span>SAMPLE RATE</span>
+                  <strong id="ai-rate">--</strong>
+                </div>
+              </div>
+
+              <!-- 3 Animated Class Probability Bars -->
+              <div class="cr-prob-list" aria-label="Class probabilities">
+                <div class="cr-prob-row">
+                  <span class="cr-prob-lbl">NORMAL</span>
+                  <div class="cr-feat-track"><span id="prob-bar-normal" class="fill-normal"></span></div>
+                  <strong id="prob-val-normal">--</strong>
+                </div>
+                <div class="cr-prob-row">
+                  <span class="cr-prob-lbl">WATCH</span>
+                  <div class="cr-feat-track"><span id="prob-bar-watch" class="fill-watch"></span></div>
+                  <strong id="prob-val-watch">--</strong>
+                </div>
+                <div class="cr-prob-row">
+                  <span class="cr-prob-lbl">DANGER</span>
+                  <div class="cr-feat-track"><span id="prob-bar-danger" class="fill-danger"></span></div>
+                  <strong id="prob-val-danger">--</strong>
+                </div>
+              </div>
+
+              <div class="cr-pipeline" aria-label="ML inference pipeline">
+                <div class="cr-pipe-step" id="pipe-1"><span>01</span> INGEST</div>
+                <i class="cr-pipe-arrow" aria-hidden="true">→</i>
+                <div class="cr-pipe-step" id="pipe-2"><span>02</span> FEATURES</div>
+                <i class="cr-pipe-arrow" aria-hidden="true">→</i>
+                <div class="cr-pipe-step" id="pipe-3"><span>03</span> RANDOM FOREST</div>
+                <i class="cr-pipe-arrow" aria-hidden="true">→</i>
+                <div class="cr-pipe-step" id="pipe-4"><span>04</span> FINAL RISK</div>
+              </div>
+            </section>
+
+            <!-- 6. RULE CHECK -->
+            <section class="cr-panel cr-rules-panel" id="panel-rules">
+              <div class="cr-panel-head">
+                <span class="cr-label">RULE CHECK</span>
+                <span class="cr-subtag cr-rule-count" id="rules-active-count">WAITING · 0/4</span>
+              </div>
+              <div class="cr-rules-list">
+                <div class="cr-rule-row" id="rule-soil">
+                  <span class="cr-lamp" id="lamp-rule-soil" role="status" aria-label="Soil moisture rule lamp"></span>
+                  <span class="cr-rule-name">SOIL &gt;= 70%</span>
+                  <strong class="cr-rule-val" id="rule-val-soil">NO DATA</strong>
+                </div>
+                <div class="cr-rule-row" id="rule-rain">
+                  <span class="cr-lamp" id="lamp-rule-rain" role="status" aria-label="Rain rule lamp"></span>
+                  <span class="cr-rule-name">RAIN &gt;= 50%</span>
+                  <strong class="cr-rule-val" id="rule-val-rain">NO DATA</strong>
+                </div>
+                <div class="cr-rule-row" id="rule-tilt">
+                  <span class="cr-lamp" id="lamp-rule-tilt" role="status" aria-label="Tilt rule lamp"></span>
+                  <span class="cr-rule-name">TILT &gt;= 5°</span>
+                  <strong class="cr-rule-val" id="rule-val-tilt">NO DATA</strong>
+                </div>
+                <div class="cr-rule-row" id="rule-turb">
+                  <span class="cr-lamp" id="lamp-rule-turb" role="status" aria-label="Turbidity rule lamp"></span>
+                  <span class="cr-rule-name">TURBIDITY &gt;= 60%</span>
+                  <strong class="cr-rule-val" id="rule-val-turb">NO DATA</strong>
+                </div>
+              </div>
+              <div class="cr-rules-foot">
+                <span id="rules-summary-text">AWAITING TELEMETRY</span>
+                <strong id="rules-active-num">0 / 4 ACTIVE</strong>
+              </div>
+            </section>
+
+            <!-- 7. WARNING AND ANNUNCIATOR MATRIX -->
+            <section class="cr-panel cr-annunciator-panel" id="panel-annunciator">
+              <div class="cr-panel-head">
+                <span class="cr-label">WARNING AND ANNUNCIATOR MATRIX</span>
+                <span class="cr-subtag" id="alert-count-tag">0 UNACK</span>
+              </div>
+              <div class="cr-ann-grid">
+                <div class="cr-ann-row" id="ann-soil">
+                  <span class="cr-lamp cr-lamp-ann" id="lamp-ann-soil" role="status" aria-label="High soil moisture alarm lamp"></span>
+                  <span>HIGH SOIL MOISTURE</span>
+                  <em id="ann-state-soil">IDLE</em>
+                </div>
+                <div class="cr-ann-row" id="ann-rain">
+                  <span class="cr-lamp cr-lamp-ann" id="lamp-ann-rain" role="status" aria-label="Heavy rain alarm lamp"></span>
+                  <span>HEAVY RAIN</span>
+                  <em id="ann-state-rain">IDLE</em>
+                </div>
+                <div class="cr-ann-row" id="ann-tilt">
+                  <span class="cr-lamp cr-lamp-ann" id="lamp-ann-tilt" role="status" aria-label="Slope tilt exceeded alarm lamp"></span>
+                  <span>SLOPE TILT EXCEEDED</span>
+                  <em id="ann-state-tilt">IDLE</em>
+                </div>
+                <div class="cr-ann-row" id="ann-turb">
+                  <span class="cr-lamp cr-lamp-ann" id="lamp-ann-turb" role="status" aria-label="Muddy runoff alarm lamp"></span>
+                  <span>MUDDY RUNOFF</span>
+                  <em id="ann-state-turb">IDLE</em>
+                </div>
+                <div class="cr-ann-row cr-ann-wide" id="ann-danger">
+                  <span class="cr-lamp cr-lamp-ann" id="lamp-ann-danger" role="status" aria-label="ML Danger predicted alarm lamp"></span>
+                  <span>ML DANGER PREDICTED</span>
+                  <em id="ann-state-danger">WAITING</em>
+                </div>
+              </div>
+              <div class="cr-ann-actions">
+                <button type="button" class="cr-hw-btn" id="btn-lamp-test">LAMP TEST</button>
+                <button type="button" class="cr-hw-btn" id="btn-mute-buzzer" aria-pressed="false">MUTE BUZZER</button>
+                <button type="button" class="cr-hw-btn cr-hw-btn-ack" id="btn-acknowledge">ACKNOWLEDGE</button>
+              </div>
+            </section>
+          </section>
         </section>
 
-        <!-- 4. RIGHT COLUMN -->
-        <aside class="cr-col-right">
-          <!-- Four Small Round Gauges -->
-          <section class="cr-panel cr-mini-gauges-panel" id="panel-gauges" data-zone="overview sensor-node">
+        <!-- VIEW 2: SENSOR NODE -->
+        <section class="cr-view cr-subview" id="view-sensor-node" aria-label="Sensor node calibration and thresholds">
+          <div class="cr-panel cr-subview-panel">
             <div class="cr-panel-head">
-              <span class="cr-label">ANALOG TELEMETRY DIALS</span>
-              <span class="cr-subtag" id="dial-state-tag">NO DATA</span>
-            </div>
-            <div class="cr-mini-gauges-grid">
-              <!-- Gauge: SOIL -->
-              <div class="cr-mini-gauge">
-                <svg viewBox="0 0 110 82" class="cr-dial-svg" aria-label="Soil moisture gauge">
-                  <circle cx="55" cy="52" r="38" fill="#efe7d6" stroke="#b3a78f" stroke-width="2"/>
-                  <path d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#cdc2ab" stroke-width="6" stroke-linecap="round"/>
-                  <path id="arc-soil" d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#2d8a5a" stroke-width="6" stroke-linecap="round" stroke-dasharray="148" stroke-dashoffset="148"/>
-                  <g id="needle-soil" class="cr-needle" transform="rotate(-120 55 52)">
-                    <polygon points="53.5,52 55,22 56.5,52" fill="#23272a"/>
-                  </g>
-                  <circle cx="55" cy="52" r="4.5" fill="#2f3438"/>
-                </svg>
-                <div class="cr-dial-readout">
-                  <span class="cr-dial-name">SOIL</span>
-                  <strong id="gauge-soil-val">NO DATA</strong>
-                </div>
-              </div>
-              <!-- Gauge: RAIN -->
-              <div class="cr-mini-gauge">
-                <svg viewBox="0 0 110 82" class="cr-dial-svg" aria-label="Rain intensity gauge">
-                  <circle cx="55" cy="52" r="38" fill="#efe7d6" stroke="#b3a78f" stroke-width="2"/>
-                  <path d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#cdc2ab" stroke-width="6" stroke-linecap="round"/>
-                  <path id="arc-rain" d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#2a74b5" stroke-width="6" stroke-linecap="round" stroke-dasharray="148" stroke-dashoffset="148"/>
-                  <g id="needle-rain" class="cr-needle" transform="rotate(-120 55 52)">
-                    <polygon points="53.5,52 55,22 56.5,52" fill="#23272a"/>
-                  </g>
-                  <circle cx="55" cy="52" r="4.5" fill="#2f3438"/>
-                </svg>
-                <div class="cr-dial-readout">
-                  <span class="cr-dial-name">RAIN</span>
-                  <strong id="gauge-rain-val">NO DATA</strong>
-                </div>
-              </div>
-              <!-- Gauge: TILT -->
-              <div class="cr-mini-gauge">
-                <svg viewBox="0 0 110 82" class="cr-dial-svg" aria-label="Tilt angle gauge">
-                  <circle cx="55" cy="52" r="38" fill="#efe7d6" stroke="#b3a78f" stroke-width="2"/>
-                  <path d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#cdc2ab" stroke-width="6" stroke-linecap="round"/>
-                  <path id="arc-tilt" d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#d47a22" stroke-width="6" stroke-linecap="round" stroke-dasharray="148" stroke-dashoffset="148"/>
-                  <g id="needle-tilt" class="cr-needle" transform="rotate(-120 55 52)">
-                    <polygon points="53.5,52 55,22 56.5,52" fill="#23272a"/>
-                  </g>
-                  <circle cx="55" cy="52" r="4.5" fill="#2f3438"/>
-                </svg>
-                <div class="cr-dial-readout">
-                  <span class="cr-dial-name">TILT</span>
-                  <strong id="gauge-tilt-val">NO DATA</strong>
-                </div>
-              </div>
-              <!-- Gauge: TURBIDITY -->
-              <div class="cr-mini-gauge">
-                <svg viewBox="0 0 110 82" class="cr-dial-svg" aria-label="Runoff turbidity gauge">
-                  <circle cx="55" cy="52" r="38" fill="#efe7d6" stroke="#b3a78f" stroke-width="2"/>
-                  <path d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#cdc2ab" stroke-width="6" stroke-linecap="round"/>
-                  <path id="arc-turb" d="M 24 62 A 32 32 0 1 1 86 62" fill="none" stroke="#7b56b0" stroke-width="6" stroke-linecap="round" stroke-dasharray="148" stroke-dashoffset="148"/>
-                  <g id="needle-turb" class="cr-needle" transform="rotate(-120 55 52)">
-                    <polygon points="53.5,52 55,22 56.5,52" fill="#23272a"/>
-                  </g>
-                  <circle cx="55" cy="52" r="4.5" fill="#2f3438"/>
-                </svg>
-                <div class="cr-dial-readout">
-                  <span class="cr-dial-name">TURBIDITY</span>
-                  <strong id="gauge-turb-val">NO DATA</strong>
-                </div>
+              <span class="cr-label">SENSOR NODE · RAW VALUES, CALIBRATION &amp; THRESHOLDS</span>
+              <div class="cr-head-badges">
+                <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                <button type="button" class="cr-mini-btn" data-back-overview>← OVERVIEW</button>
               </div>
             </div>
-          </section>
-
-          <!-- Two Bar Meters: METER (RSSI) & NETWORK -->
-          <section class="cr-panel cr-meters-panel" id="panel-meters" data-zone="communication">
-            <div class="cr-meter-row">
-              <div class="cr-meter-head">
-                <span class="cr-label">METER · WI-FI RSSI</span>
-                <strong class="cr-mono-val" id="rssi-meter-val">WAITING</strong>
+            <div class="cr-subview-grid">
+              <div class="cr-table-wrap">
+                <table class="cr-table">
+                  <thead>
+                    <tr>
+                      <th>CHANNEL</th>
+                      <th>SENSOR</th>
+                      <th>RAW READING</th>
+                      <th>RANGE</th>
+                      <th>DANGER THRESHOLD</th>
+                      <th>STATUS</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sensor-node-tbody">
+                    <tr><td colspan="6">Waiting for telemetry…</td></tr>
+                  </tbody>
+                </table>
               </div>
-              <div class="cr-led-bar" id="rssi-segments" aria-label="Signal strength meter">
-                <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+              <div class="cr-card-sub">
+                <h3>ESP32 HARDWARE TELEMETRY FIELDS</h3>
+                <div class="cr-kv-grid" id="sensor-node-hw"></div>
               </div>
             </div>
-            <div class="cr-meter-row">
-              <div class="cr-meter-head">
-                <span class="cr-label">NETWORK · LINK QUALITY</span>
-                <strong class="cr-mono-val" id="net-meter-val">WAITING</strong>
-              </div>
-              <div class="cr-led-bar" id="net-segments" aria-label="Network quality meter">
-                <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-              </div>
-            </div>
-          </section>
-
-          <!-- Dark ESP32 EDGE NODE SYSTEM TELEMETRY Terminal -->
-          <section class="cr-panel cr-terminal-panel" id="panel-terminal" data-zone="system communication">
-            <div class="cr-terminal-head">
-              <span class="cr-terminal-title">ESP32 EDGE NODE SYSTEM TELEMETRY</span>
-              <span class="cr-terminal-dot" id="term-dot"></span>
-            </div>
-            <div class="cr-terminal-body" id="telemetry-terminal">
-              <div class="cr-term-line"><span>CPU</span><strong id="term-cpu">240MHz · STANDBY</strong></div>
-              <div class="cr-term-line"><span>RAM</span><strong id="term-ram">WAITING</strong></div>
-              <div class="cr-term-line"><span>ADC</span><strong id="term-adc">CH0-2 · WAITING</strong></div>
-              <div class="cr-term-line"><span>I2C</span><strong id="term-i2c">0x68 · WAITING</strong></div>
-              <div class="cr-term-line"><span>UART</span><strong id="term-uart">115200 8N1 · IDLE</strong></div>
-              <div class="cr-term-line"><span>UPTIME</span><strong id="term-uptime">00:00:00</strong></div>
-              <div class="cr-term-line"><span>WI-FI RSSI</span><strong id="term-rssi">NO DATA</strong></div>
-              <div class="cr-term-line"><span>LAST PKT</span><strong id="term-packet">WAITING</strong></div>
-            </div>
-          </section>
-        </aside>
-      </section>
-
-      <!-- BOTTOM ROW: AI ENGINE | RULE CHECK | WARNING & ANNUNCIATOR MATRIX -->
-      <section class="cr-bottom-row">
-        <!-- 5. BOTTOM LEFT: ARAN AI - INTELLIGENCE ENGINE -->
-        <section class="cr-panel cr-ai-panel" id="panel-ai" data-zone="overview ai-engine">
-          <div class="cr-panel-head">
-            <span class="cr-label">ARAN AI - INTELLIGENCE ENGINE</span>
-            <span class="cr-subtag" id="ai-accuracy-tag">MODEL READY</span>
-          </div>
-          <div class="cr-ai-stats">
-            <div class="cr-ai-stat">
-              <span>MODEL</span>
-              <strong id="ai-model-name">Random Forest</strong>
-            </div>
-            <div class="cr-ai-stat">
-              <span>PREDICTED RISK</span>
-              <strong id="ai-risk" class="txt-waiting">WAITING</strong>
-            </div>
-            <div class="cr-ai-stat">
-              <span>CONFIDENCE</span>
-              <strong id="ai-confidence">NO DATA</strong>
-            </div>
-            <div class="cr-ai-stat">
-              <span>SAMPLE RATE</span>
-              <strong id="ai-rate">WAITING</strong>
-            </div>
-          </div>
-
-          <div class="cr-ai-features">
-            <div class="cr-feat-row">
-              <span class="cr-feat-lbl">SOIL</span>
-              <div class="cr-feat-track"><span id="feat-bar-soil" class="fill-soil"></span></div>
-              <strong id="feat-val-soil">—</strong>
-            </div>
-            <div class="cr-feat-row">
-              <span class="cr-feat-lbl">RAIN</span>
-              <div class="cr-feat-track"><span id="feat-bar-rain" class="fill-rain"></span></div>
-              <strong id="feat-val-rain">—</strong>
-            </div>
-            <div class="cr-feat-row">
-              <span class="cr-feat-lbl">TILT</span>
-              <div class="cr-feat-track"><span id="feat-bar-tilt" class="fill-tilt"></span></div>
-              <strong id="feat-val-tilt">—</strong>
-            </div>
-            <div class="cr-feat-row">
-              <span class="cr-feat-lbl">TURBIDITY</span>
-              <div class="cr-feat-track"><span id="feat-bar-turb" class="fill-turb"></span></div>
-              <strong id="feat-val-turb">—</strong>
-            </div>
-          </div>
-
-          <div class="cr-pipeline" aria-label="ML inference pipeline">
-            <div class="cr-pipe-step" id="pipe-1"><span>01</span> INGEST</div>
-            <i class="cr-pipe-arrow">→</i>
-            <div class="cr-pipe-step" id="pipe-2"><span>02</span> FEATURES</div>
-            <i class="cr-pipe-arrow">→</i>
-            <div class="cr-pipe-step" id="pipe-3"><span>03</span> RANDOM FOREST</div>
-            <i class="cr-pipe-arrow">→</i>
-            <div class="cr-pipe-step" id="pipe-4"><span>04</span> FINAL RISK</div>
           </div>
         </section>
 
-        <!-- 6. BOTTOM MIDDLE: RULE CHECK -->
-        <section class="cr-panel cr-rules-panel" id="panel-rules" data-zone="overview alerts">
-          <div class="cr-panel-head">
-            <span class="cr-label">RULE CHECK</span>
-            <span class="cr-subtag cr-rule-count" id="rules-active-count">WAITING · 0/4</span>
-          </div>
-          <div class="cr-rules-list">
-            <div class="cr-rule-row" id="rule-soil">
-              <span class="cr-lamp" id="lamp-rule-soil"></span>
-              <span class="cr-rule-name">SOIL &gt;= 70%</span>
-              <strong class="cr-rule-val" id="rule-val-soil">NO DATA</strong>
+        <!-- VIEW 3: COMMUNICATION -->
+        <section class="cr-view cr-subview" id="view-communication" aria-label="Wireless communication diagnostics">
+          <div class="cr-panel cr-subview-panel">
+            <div class="cr-panel-head">
+              <span class="cr-label">COMMUNICATION · WI-FI RSSI &amp; PACKET DIAGNOSTICS</span>
+              <div class="cr-head-badges">
+                <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                <button type="button" class="cr-mini-btn" data-back-overview>← OVERVIEW</button>
+              </div>
             </div>
-            <div class="cr-rule-row" id="rule-rain">
-              <span class="cr-lamp" id="lamp-rule-rain"></span>
-              <span class="cr-rule-name">RAIN &gt;= 50%</span>
-              <strong class="cr-rule-val" id="rule-val-rain">NO DATA</strong>
+            <div class="cr-comm-kpis">
+              <div class="cr-ai-stat"><span>LINK STATUS</span><strong id="comm-link-status">WAITING</strong></div>
+              <div class="cr-ai-stat"><span>TOTAL PACKETS</span><strong id="comm-packet-count">--</strong></div>
+              <div class="cr-ai-stat"><span>LATEST RSSI</span><strong id="comm-latest-rssi">--</strong></div>
+              <div class="cr-ai-stat"><span>LAST PACKET TIME</span><strong id="comm-last-packet">WAITING</strong></div>
             </div>
-            <div class="cr-rule-row" id="rule-tilt">
-              <span class="cr-lamp" id="lamp-rule-tilt"></span>
-              <span class="cr-rule-name">TILT &gt;= 5°</span>
-              <strong class="cr-rule-val" id="rule-val-tilt">NO DATA</strong>
+            <div class="cr-comm-chart-box">
+              <div class="cr-trend-head"><span class="cr-trend-title">WI-FI RSSI HISTORY (dBm, LAST 60 PACKETS)</span></div>
+              <svg id="rssi-chart-svg" viewBox="0 0 640 160" preserveAspectRatio="none" role="img" aria-label="Wi-Fi RSSI signal strength chart"></svg>
+              <div class="cr-trend-empty" id="rssi-empty-msg">NO RSSI TELEMETRY RECEIVED YET</div>
             </div>
-            <div class="cr-rule-row" id="rule-turb">
-              <span class="cr-lamp" id="lamp-rule-turb"></span>
-              <span class="cr-rule-name">TURBIDITY &gt;= 60%</span>
-              <strong class="cr-rule-val" id="rule-val-turb">NO DATA</strong>
+            <div class="cr-card-sub">
+              <h3>LATEST PACKET PAYLOAD</h3>
+              <pre class="cr-json-box" id="comm-raw-json">Waiting for packet…</pre>
             </div>
-          </div>
-          <div class="cr-rules-foot">
-            <span id="rules-summary-text">AWAITING THRESHOLD TELEMETRY</span>
-            <strong id="rules-active-num">0 / 4 ACTIVE</strong>
           </div>
         </section>
 
-        <!-- 7. BOTTOM RIGHT: WARNING AND ANNUNCIATOR MATRIX -->
-        <section class="cr-panel cr-annunciator-panel" id="panel-annunciator" data-zone="overview alerts">
-          <div class="cr-panel-head">
-            <span class="cr-label">WARNING AND ANNUNCIATOR MATRIX</span>
-            <span class="cr-subtag" id="alert-count-tag">0 UNACK</span>
-          </div>
-          <div class="cr-ann-grid">
-            <div class="cr-ann-row" id="ann-soil">
-              <span class="cr-lamp cr-lamp-ann" id="lamp-ann-soil"></span>
-              <span>HIGH SOIL MOISTURE</span>
-              <em id="ann-state-soil">IDLE</em>
+        <!-- VIEW 4: AI ENGINE -->
+        <section class="cr-view cr-subview" id="view-ai-engine" aria-label="AI engine details and prediction history">
+          <div class="cr-panel cr-subview-panel">
+            <div class="cr-panel-head">
+              <span class="cr-label">AI ENGINE · MODEL METRICS &amp; PREDICTION LOG</span>
+              <div class="cr-head-badges">
+                <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                <button type="button" class="cr-mini-btn" data-back-overview>← OVERVIEW</button>
+              </div>
             </div>
-            <div class="cr-ann-row" id="ann-rain">
-              <span class="cr-lamp cr-lamp-ann" id="lamp-ann-rain"></span>
-              <span>HEAVY RAIN</span>
-              <em id="ann-state-rain">IDLE</em>
+            <div class="cr-ai-detail-grid">
+              <div class="cr-card-sub">
+                <h3>MODEL SUMMARY &amp; FEATURE IMPORTANCE</h3>
+                <div class="cr-kv-grid" id="ai-view-summary"></div>
+                <div class="cr-modal-bars" id="ai-view-importance"></div>
+              </div>
+              <div class="cr-card-sub">
+                <h3>CONFUSION MATRIX (TEST SET)</h3>
+                <div id="ai-view-cm">Loading…</div>
+              </div>
             </div>
-            <div class="cr-ann-row" id="ann-tilt">
-              <span class="cr-lamp cr-lamp-ann" id="lamp-ann-tilt"></span>
-              <span>SLOPE TILT EXCEEDED</span>
-              <em id="ann-state-tilt">IDLE</em>
+            <div class="cr-table-wrap">
+              <table class="cr-table">
+                <thead>
+                  <tr>
+                    <th>TIME</th>
+                    <th>DEVICE</th>
+                    <th>SOIL / RAIN / TILT / TURB</th>
+                    <th>PREDICTION</th>
+                    <th>CONFIDENCE</th>
+                    <th>P(N / W / D)</th>
+                  </tr>
+                </thead>
+                <tbody id="ai-history-tbody">
+                  <tr><td colspan="6">Loading predictions…</td></tr>
+                </tbody>
+              </table>
             </div>
-            <div class="cr-ann-row" id="ann-turb">
-              <span class="cr-lamp cr-lamp-ann" id="lamp-ann-turb"></span>
-              <span>MUDDY RUNOFF</span>
-              <em id="ann-state-turb">IDLE</em>
-            </div>
-            <div class="cr-ann-row cr-ann-wide" id="ann-danger">
-              <span class="cr-lamp cr-lamp-ann" id="lamp-ann-danger"></span>
-              <span>ML DANGER PREDICTED</span>
-              <em id="ann-state-danger">WAITING</em>
-            </div>
-          </div>
-          <div class="cr-ann-actions">
-            <button type="button" class="cr-hw-btn" id="btn-lamp-test">LAMP TEST</button>
-            <button type="button" class="cr-hw-btn" id="btn-mute-buzzer" aria-pressed="false">MUTE BUZZER</button>
-            <button type="button" class="cr-hw-btn cr-hw-btn-ack" id="btn-acknowledge">ACKNOWLEDGE</button>
           </div>
         </section>
-      </section>
-    </main>
+
+        <!-- VIEW 5: ALERTS -->
+        <section class="cr-view cr-subview" id="view-alerts" aria-label="Alert history log">
+          <div class="cr-panel cr-subview-panel">
+            <div class="cr-panel-head">
+              <span class="cr-label">ALERTS · DANGER EVENT HISTORY</span>
+              <div class="cr-head-badges">
+                <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                <button type="button" class="cr-mini-btn" id="btn-view-ack-all">ACKNOWLEDGE ALL</button>
+                <button type="button" class="cr-mini-btn" data-back-overview>← OVERVIEW</button>
+              </div>
+            </div>
+            <div class="cr-table-wrap">
+              <table class="cr-table">
+                <thead>
+                  <tr>
+                    <th>TIME</th>
+                    <th>DEVICE</th>
+                    <th>RISK</th>
+                    <th>SOIL</th>
+                    <th>RAIN</th>
+                    <th>TILT</th>
+                    <th>TURB</th>
+                    <th>STATUS</th>
+                    <th>ACTION</th>
+                  </tr>
+                </thead>
+                <tbody id="alerts-view-tbody">
+                  <tr><td colspan="9">Loading alert log…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: SYSTEM -->
+        <section class="cr-view cr-subview" id="view-system" aria-label="System health and settings">
+          <div class="cr-panel cr-subview-panel">
+            <div class="cr-panel-head">
+              <span class="cr-label">SYSTEM · API HEALTH, DATABASE &amp; SETTINGS</span>
+              <button type="button" class="cr-mini-btn" data-back-overview>← OVERVIEW</button>
+            </div>
+            <div class="cr-ai-detail-grid">
+              <div class="cr-card-sub">
+                <h3>BACKEND HEALTH &amp; STORAGE</h3>
+                <div class="cr-kv-grid" id="system-info-grid"></div>
+              </div>
+              <div class="cr-card-sub">
+                <h3>CONSOLE PREFERENCES</h3>
+                <div class="cr-settings-list">
+                  <div class="cr-setting-row">
+                    <span>DISPLAY THEME</span>
+                    <button type="button" class="cr-hw-btn" id="sys-theme-btn">TOGGLE THEME</button>
+                  </div>
+                  <div class="cr-setting-row">
+                    <span>AUDIBLE BUZZER</span>
+                    <button type="button" class="cr-hw-btn" id="sys-mute-btn">TOGGLE MUTE</button>
+                  </div>
+                  <div class="cr-setting-row">
+                    <span>DEMO DATA SIMULATOR</span>
+                    <button type="button" class="cr-hw-btn" id="sys-demo-btn">TOGGLE DEMO</button>
+                  </div>
+                  <div class="cr-setting-row">
+                    <span>AUDIO CONTEXT</span>
+                    <strong id="sys-audio-state">CLICK PAGE TO ENABLE</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODEL INFO MODAL -->
+  <div class="cr-modal-backdrop hidden" id="model-info-modal" role="dialog" aria-modal="true" aria-labelledby="modal-model-title">
+    <div class="cr-modal-card">
+      <div class="cr-panel-head">
+        <span class="cr-label" id="modal-model-title">RANDOM FOREST MODEL METRICS</span>
+        <button type="button" class="cr-mini-btn" id="btn-close-modal" aria-label="Close model info dialog">✕ CLOSE</button>
+      </div>
+      <div class="cr-modal-body">
+        <div class="cr-kv-grid" id="modal-model-summary"></div>
+        <div class="cr-modal-section">
+          <h4>CONFUSION MATRIX (ROWS = TRUE, COLS = PREDICTED)</h4>
+          <div id="modal-cm-table">Loading…</div>
+        </div>
+        <div class="cr-modal-section">
+          <h4>FEATURE IMPORTANCE</h4>
+          <div class="cr-modal-bars" id="modal-importance-bars"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

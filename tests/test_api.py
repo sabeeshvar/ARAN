@@ -115,5 +115,40 @@ def test_dashboard_pages_and_model_info_are_served(client):
     assert client.get("/history").status_code == 200
     info = client.get("/api/model-info")
     assert info.status_code == 200
-    assert info.json()["model_type"] == "Random Forest Classifier"
-    assert set(info.json()["feature_importance"]) == {"soil", "rain", "tilt", "turb"}
+    payload = info.json()
+    assert payload["model_type"] == "Random Forest Classifier"
+    assert set(payload["feature_importance"]) == {"soil", "rain", "tilt", "turb"}
+    assert isinstance(payload["confusion_matrix"], list)
+    assert len(payload["confusion_matrix"]) == 3
+
+
+def test_optional_esp32_telemetry_and_demo_and_system_info(client):
+    post_res = client.post(
+        "/api/readings",
+        json={
+            "device_id": "ESP32-TELEM",
+            "soil": 40,
+            "rain": 20,
+            "tilt": 1.0,
+            "turb": 15,
+            "free_heap": 192000,
+            "uptime_s": 321,
+            "rssi": -58,
+        },
+    )
+    assert post_res.status_code == 201
+    created = post_res.json()
+    assert created["free_heap"] == 192000
+    assert created["uptime_s"] == 321
+    assert created["rssi"] == -58
+    assert set(created["probabilities"]) == {"NORMAL", "WATCH", "DANGER"}
+
+    demo_res = client.get("/api/demo?step=3")
+    assert demo_res.status_code == 200
+    assert demo_res.json()["is_demo"] is True
+    assert demo_res.json()["device_id"] == "DEMO-ESP32"
+
+    sys_res = client.get("/api/system-info")
+    assert sys_res.status_code == 200
+    assert sys_res.json()["reading_count"] == 1
+

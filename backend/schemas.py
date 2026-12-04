@@ -18,6 +18,9 @@ class ReadingCreate(BaseModel):
     rain: float = Field(ge=0, le=100, description="Rain sensor percentage")
     tilt: float = Field(ge=0, le=90, description="Slope tilt change in degrees")
     turb: float = Field(ge=0, le=100, description="Runoff turbidity percentage")
+    free_heap: int | None = Field(default=None, ge=0, description="ESP32 free heap in bytes")
+    uptime_s: int | None = Field(default=None, ge=0, description="ESP32 uptime in seconds")
+    rssi: int | None = Field(default=None, ge=-120, le=0, description="Wi-Fi RSSI in dBm")
 
 
 class ReadingResponse(BaseModel):
@@ -28,8 +31,12 @@ class ReadingResponse(BaseModel):
     rain: float
     tilt: float
     turb: float
+    free_heap: int | None = None
+    uptime_s: int | None = None
+    rssi: int | None = None
     risk_label: str
     confidence: float
+    probabilities: dict[str, float] | None = None
     alert_id: int | None = None
 
     @field_validator("timestamp")
@@ -41,7 +48,12 @@ class ReadingResponse(BaseModel):
 class AlertResponse(BaseModel):
     id: int
     timestamp: datetime
+    device_id: str | None = None
     risk_label: str
+    soil: float | None = None
+    rain: float | None = None
+    tilt: float | None = None
+    turb: float | None = None
     message: str
     acknowledged: bool
 

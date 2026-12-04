@@ -99,6 +99,7 @@ def train() -> dict:
     model.fit(x_train, y_train)
     predicted = model.predict(x_test)
     accuracy = float(accuracy_score(y_test, predicted))
+    cm = confusion_matrix(y_test, predicted, labels=LABELS)
     importance = {
         feature: float(value)
         for feature, value in zip(FEATURES, model.feature_importances_)
@@ -107,6 +108,10 @@ def train() -> dict:
         "model": model,
         "model_type": "Random Forest Classifier",
         "accuracy": accuracy,
+        "confusion_matrix": [[int(cell) for cell in row] for row in cm],
+        "confusion_labels": list(LABELS),
+        "train_rows": int(len(x_train)),
+        "test_rows": int(len(x_test)),
         "feature_importance": importance,
         "classes": [str(label) for label in model.classes_],
         "dataset_note": "Synthetic starter data generated from illustrative rules with label noise.",
@@ -115,7 +120,7 @@ def train() -> dict:
     print(f"Training rows: {len(x_train)} | Test rows: {len(x_test)}")
     print(f"Accuracy: {accuracy:.3f}")
     print("Confusion matrix (rows=true, columns=predicted; labels=NORMAL, WATCH, DANGER):")
-    print(confusion_matrix(y_test, predicted, labels=LABELS))
+    print(cm)
     print("Feature importance:")
     for feature, value in sorted(importance.items(), key=lambda item: item[1], reverse=True):
         print(f"  {feature}: {value:.3f}")
