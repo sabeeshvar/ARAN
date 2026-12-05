@@ -152,3 +152,90 @@ def test_optional_esp32_telemetry_and_demo_and_system_info(client):
     assert sys_res.status_code == 200
     assert sys_res.json()["reading_count"] == 1
 
+
+def test_post_reading_succeeds_when_firebase_raises(client, monkeypatch):
+    from backend import firebase_sync
+
+    def fail(_payload):
+        raise RuntimeError("Simulated Firebase outage")
+
+    monkeypatch.setattr(firebase_sync, "push_latest", fail)
+    monkeypatch.setattr(firebase_sync, "push_reading", fail)
+    monkeypatch.setattr(firebase_sync, "push_alert", fail)
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.98))
+
+    response = client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-ERR", "soil": 88, "rain": 92, "tilt": 18, "turb": 85},
+    )
+    assert response.status_code == 201
+    created = response.json()
+    assert created["risk_label"] == "DANGER"
+    assert created["alert_id"] is not None
+    assert client.get("/api/latest").json()["id"] == created["id"]
+
+
+def test_firebase_sync_throttling_and_silent_skip(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import firebase_sync
+
+    firebase_sync.reset_sync_state()
+
+    # 1. Missing key file -> skips silently without crashing
+    monkeypatch.setattr(app_config, "FIREBASE_ENABLED", True)
+    monkeypatch.setattr(app_config, "FIREBASE_KEY_PATH", tmp_path / "missing-key.json")
+    assert firebase_sync.push_latest({"device_id": "ESP32-01", "risk_label": "NORMAL"}) is False
+    assert firebase_sync.push_reading({"device_id": "ESP32-01", "risk_label": "NORMAL"}) is False
+
+    # 2. Mock Firestore client -> verify 5s throttle on readings & immediate on risk change / DANGER
+    fake_db = MagicMock()
+    monkeypatch.setattr(firebase_sync, "_get_firestore_client", lambda: fake_db)
+    clock = [100.0]
+    monkeypatch.setattr(firebase_sync.time, "monotonic", lambda: clock[0])
+
+    sample = {"id": 1, "device_id": "ESP32-01", "risk_label": "NORMAL", "soil": 30}
+    assert firebase_sync.push_reading(sample) is True  # First reading writes immediately
+
+    clock[0] = 102.0
+    assert firebase_sync.push_reading({**sample, "id": 2}) is False  # Within 5s & same risk -> throttled
+
+    clock[0] = 103.0
+    assert firebase_sync.push_reading({**sample, "id": 3, "risk_label": "WATCH"}) is True  # Risk changed -> immediate
+
+    clock[0] = 104.0
+    assert firebase_sync.push_reading({**sample, "id": 4, "risk_label": "DANGER"}) is True  # DANGER -> immediate
+
+    clock[0] = 109.5
+    assert firebase_sync.push_reading({**sample, "id": 5, "risk_label": "NORMAL"}) is True  # >= 5s -> writes
+
+    assert firebase_sync.push_alert({"id": 9, "risk_label": "DANGER"}) is True
+    firebase_sync.reset_sync_state()
+
+
+def test_danger_alerts_throttled_to_once_per_30s_per_device(client, monkeypatch):
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.99))
+    danger_payload = {"device_id": "ESP32-THROTTLE", "soil": 90, "rain": 95, "tilt": 22, "turb": 91}
+
+    created_alert_ids = []
+    for _ in range(10):
+        res = client.post("/api/readings", json=danger_payload)
+        assert res.status_code == 201
+        created_alert_ids.append(res.json()["alert_id"])
+
+    alerts = client.get("/api/alerts").json()
+    assert len(alerts) == 1
+    assert created_alert_ids[0] == alerts[0]["id"]
+    assert all(aid is None for aid in created_alert_ids[1:])
+
+    # A different device is throttled independently.
+    other_res = client.post(
+        "/api/readings",
+        json={**danger_payload, "device_id": "ESP32-OTHER"},
+    )
+    assert other_res.status_code == 201
+    assert other_res.json()["alert_id"] is not None
+    assert len(client.get("/api/alerts").json()) == 2
+
+
+

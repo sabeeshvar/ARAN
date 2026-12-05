@@ -16,6 +16,12 @@ const chartColors = { soil: "#58a77b", rain: "#72a8cf", turb: "#998ac1" };
 let historyChart = null;
 let alertMuted = localStorage.getItem("aran-alert-muted") === "true";
 let demoMode = false;
+let cloudMode = false;
+let cloudUnsubs = [];
+let cloudLatestReading = null;
+let cloudReadings = [];
+let cloudAlerts = [];
+let cloudOnline = false;
 let demoStep = 0;
 let demoHistory = [];
 let demoAlerts = [];
@@ -935,6 +941,157 @@ function updateDemoBadges() {
   });
 }
 
+function updateCloudBadges() {
+  document.querySelectorAll("[data-cloud-badge]").forEach((el) => {
+    el.classList.toggle("hidden", !cloudMode);
+  });
+}
+
+function normalizeTimestampValue(ts) {
+  if (!ts) return new Date().toISOString();
+  if (typeof ts.toDate === "function") return ts.toDate().toISOString();
+  if (typeof ts.seconds === "number") return new Date(ts.seconds * 1000).toISOString();
+  return String(ts);
+}
+
+function normalizeFirestoreDoc(docSnap) {
+  const data = docSnap.data() || {};
+  return {
+    id: data.id ?? docSnap.id,
+    device_id: data.device_id ?? docSnap.id,
+    ...data,
+    timestamp: normalizeTimestampValue(data.timestamp),
+  };
+}
+
+function stopCloudListeners() {
+  cloudUnsubs.forEach((unsub) => {
+    try {
+      unsub();
+    } catch (_) {
+      // Ignore cleanup errors
+    }
+  });
+  cloudUnsubs = [];
+  cloudOnline = false;
+  cloudLatestReading = null;
+  cloudReadings = [];
+  cloudAlerts = [];
+}
+
+function renderCloudSnapshot() {
+  if (!cloudMode) return;
+  const pollBadge = document.getElementById("poll-badge");
+  const headerLed = document.getElementById("header-live-led");
+  const statusSummary = document.getElementById("status-summary-tag");
+  const dialStateTag = document.getElementById("dial-state-tag");
+
+  setTag("tag-power", "ONLINE", "online");
+  setTag("tag-server", cloudOnline ? "ONLINE" : "OFFLINE", cloudOnline ? "online" : "offline");
+  if (pollBadge) {
+    pollBadge.textContent = cloudOnline ? "CLOUD · LIVE" : "CLOUD ERR";
+    pollBadge.classList.toggle("offline", !cloudOnline);
+  }
+  headerLed?.classList.toggle("offline", !cloudOnline);
+
+  let nodeState = "waiting";
+  if (cloudLatestReading) {
+    const ageSec = (Date.now() - new Date(cloudLatestReading.timestamp).getTime()) / 1000;
+    nodeState = ageSec <= NODE_OFFLINE_SEC ? "online" : "offline";
+  }
+
+  if (nodeState === "waiting") {
+    setTag("tag-node", "WAITING", "waiting");
+    setTag("tag-wifi", "WAITING", "waiting");
+    if (statusSummary) statusSummary.textContent = "CLOUD WAITING";
+    if (dialStateTag) dialStateTag.textContent = "NO DATA";
+  } else if (nodeState === "online") {
+    setTag("tag-node", "ONLINE", "online");
+    setTag("tag-wifi", "ONLINE", "online");
+    if (statusSummary) statusSummary.textContent = "CLOUD LINK";
+    if (dialStateTag) dialStateTag.textContent = "CLOUD";
+  } else {
+    setTag("tag-node", "OFFLINE", "offline");
+    setTag("tag-wifi", "OFFLINE", "offline");
+    if (statusSummary) statusSummary.textContent = "NODE OFFLINE";
+    if (dialStateTag) dialStateTag.textContent = "OFFLINE";
+  }
+
+  latestReadingCache = cloudLatestReading;
+  recentReadingsCache = cloudReadings;
+  alertsCache = cloudAlerts;
+  applyAllRenderers(cloudLatestReading, cloudReadings, cloudAlerts, cloudOnline, nodeState, null);
+}
+
+async function startCloudListeners() {
+  stopCloudListeners();
+  const pollBadge = document.getElementById("poll-badge");
+  const statusSummary = document.getElementById("status-summary-tag");
+  if (pollBadge) pollBadge.textContent = "CLOUD INIT";
+  if (statusSummary) statusSummary.textContent = "CONNECTING";
+
+  try {
+    const [{ firebaseConfig }, appMod, fsMod] = await Promise.all([
+      import("/static/firebase-config.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js"),
+    ]);
+    if (!cloudMode) return;
+
+    const app = appMod.getApps().length
+      ? appMod.getApps()[0]
+      : appMod.initializeApp(firebaseConfig);
+    const db = fsMod.getFirestore(app);
+    cloudOnline = true;
+
+    const onErr = (err) => {
+      console.error("Firestore cloud listener error:", err);
+      cloudOnline = false;
+      renderCloudSnapshot();
+    };
+
+    // Listen to latest/{device_id} snapshots in real time
+    const unsubLatest = fsMod.onSnapshot(
+      fsMod.collection(db, "latest"),
+      (snapshot) => {
+        cloudOnline = true;
+        const docs = snapshot.docs.map(normalizeFirestoreDoc);
+        docs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+        cloudLatestReading = docs[0] || null;
+        renderCloudSnapshot();
+      },
+      onErr
+    );
+
+    // Listen to last 60 readings for trend chart & AI history
+    const unsubReadings = fsMod.onSnapshot(
+      fsMod.query(fsMod.collection(db, "readings"), fsMod.orderBy("timestamp", "desc"), fsMod.limit(60)),
+      (snapshot) => {
+        cloudReadings = snapshot.docs.map(normalizeFirestoreDoc);
+        renderCloudSnapshot();
+      },
+      onErr
+    );
+
+    // Listen to recent alerts
+    const unsubAlerts = fsMod.onSnapshot(
+      fsMod.query(fsMod.collection(db, "alerts"), fsMod.orderBy("timestamp", "desc"), fsMod.limit(25)),
+      (snapshot) => {
+        cloudAlerts = snapshot.docs.map(normalizeFirestoreDoc);
+        renderCloudSnapshot();
+      },
+      onErr
+    );
+
+    cloudUnsubs = [unsubLatest, unsubReadings, unsubAlerts];
+    renderCloudSnapshot();
+  } catch (error) {
+    console.error("Could not start Firestore Cloud Mode:", error);
+    cloudOnline = false;
+    renderCloudSnapshot();
+  }
+}
+
 async function acknowledgeAlerts(ids) {
   if (demoMode) {
     demoAlerts.forEach((a) => {
@@ -955,6 +1112,11 @@ async function acknowledgeAlerts(ids) {
 }
 
 async function refreshControlRoom() {
+  if (cloudMode) {
+    renderCloudSnapshot();
+    return;
+  }
+
   const pollBadge = document.getElementById("poll-badge");
   const headerLed = document.getElementById("header-live-led");
   const statusSummary = document.getElementById("status-summary-tag");
@@ -1129,12 +1291,34 @@ function setupControls() {
   document.getElementById("theme-toggle-cr")?.addEventListener("click", toggleTheme);
   document.getElementById("sys-theme-btn")?.addEventListener("click", toggleTheme);
 
-  // Demo mode switch
+  // Demo mode & Cloud mode switches (mutually exclusive)
   const demoToggle = document.getElementById("demo-toggle");
+  const cloudToggle = document.getElementById("cloud-toggle");
+  const setCloudState = (enabled) => {
+    cloudMode = Boolean(enabled);
+    if (cloudToggle) cloudToggle.checked = cloudMode;
+    if (cloudMode) {
+      demoMode = false;
+      if (demoToggle) demoToggle.checked = false;
+      updateDemoBadges();
+      updateCloudBadges();
+      startCloudListeners();
+    } else {
+      stopCloudListeners();
+      updateCloudBadges();
+      refreshControlRoom();
+    }
+  };
   const setDemoState = (enabled) => {
     demoMode = Boolean(enabled);
     if (demoToggle) demoToggle.checked = demoMode;
     if (demoMode) {
+      if (cloudMode) {
+        cloudMode = false;
+        if (cloudToggle) cloudToggle.checked = false;
+        stopCloudListeners();
+        updateCloudBadges();
+      }
       demoStep = 0;
       demoHistory = [];
       demoAlerts = [];
@@ -1143,7 +1327,9 @@ function setupControls() {
     refreshControlRoom();
   };
   demoToggle?.addEventListener("change", (e) => setDemoState(e.target.checked));
+  cloudToggle?.addEventListener("change", (e) => setCloudState(e.target.checked));
   document.getElementById("sys-demo-btn")?.addEventListener("click", () => setDemoState(!demoMode));
+  document.getElementById("sys-cloud-btn")?.addEventListener("click", () => setCloudState(!cloudMode));
 
   // Model Info modal
   const modal = document.getElementById("model-info-modal");

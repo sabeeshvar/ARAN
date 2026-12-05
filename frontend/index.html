@@ -28,10 +28,16 @@
 
       <div class="cr-ticker-meta">
         <span class="cr-demo-badge hidden" data-demo-badge aria-live="polite">DEMO DATA</span>
+        <span class="cr-cloud-badge hidden" data-cloud-badge aria-live="polite">CLOUD</span>
         <label class="cr-demo-switch" for="demo-toggle" title="Toggle simulated demo mode">
           <input type="checkbox" id="demo-toggle" aria-label="Enable demo mode">
           <span class="cr-switch-slider" aria-hidden="true"></span>
           <span class="cr-switch-label">DEMO MODE</span>
+        </label>
+        <label class="cr-demo-switch cr-cloud-switch" for="cloud-toggle" title="Toggle Firestore Cloud Mode">
+          <input type="checkbox" id="cloud-toggle" aria-label="Enable cloud mode">
+          <span class="cr-switch-slider" aria-hidden="true"></span>
+          <span class="cr-switch-label">CLOUD MODE</span>
         </label>
         <button type="button" class="cr-icon-btn" id="theme-toggle-cr" aria-label="Toggle light and dark theme" title="Toggle light/dark theme">☀</button>
         <span class="cr-meta-pill" id="poll-badge">1s POLL</span>
@@ -92,6 +98,7 @@
             <span class="cr-label">SAFETY RISK ASSESSMENT</span>
             <div class="cr-head-badges">
               <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+              <span class="cr-cloud-badge hidden" data-cloud-badge>CLOUD</span>
               <span class="cr-subtag" id="risk-device-tag">NO DATA</span>
             </div>
           </div>
@@ -138,6 +145,7 @@
                 <span class="cr-label">SENSOR NODE TOPOLOGY &amp; LIVE TREND</span>
                 <div class="cr-head-badges">
                   <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                  <span class="cr-cloud-badge hidden" data-cloud-badge>CLOUD</span>
                   <span class="cr-subtag" id="topo-state-tag">WAITING FOR LINK</span>
                 </div>
               </div>
@@ -384,6 +392,7 @@
                   <span class="cr-terminal-title">ESP32 EDGE NODE SYSTEM TELEMETRY</span>
                   <div class="cr-head-badges">
                     <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                    <span class="cr-cloud-badge hidden" data-cloud-badge>CLOUD</span>
                     <span class="cr-terminal-dot" id="term-dot" role="status" aria-label="Telemetry stream status"></span>
                   </div>
                 </div>
@@ -409,6 +418,7 @@
                 <span class="cr-label">ARAN AI - INTELLIGENCE ENGINE</span>
                 <div class="cr-head-badges">
                   <span class="cr-demo-badge hidden" data-demo-badge>DEMO DATA</span>
+                  <span class="cr-cloud-badge hidden" data-cloud-badge>CLOUD</span>
                   <button type="button" class="cr-mini-btn" id="btn-model-info">Model info</button>
                 </div>
               </div>
@@ -702,6 +712,10 @@
                   <div class="cr-setting-row">
                     <span>DEMO DATA SIMULATOR</span>
                     <button type="button" class="cr-hw-btn" id="sys-demo-btn">TOGGLE DEMO</button>
+                  </div>
+                  <div class="cr-setting-row">
+                    <span>FIRESTORE CLOUD MODE</span>
+                    <button type="button" class="cr-hw-btn" id="sys-cloud-btn">TOGGLE CLOUD</button>
                   </div>
                   <div class="cr-setting-row">
                     <span>AUDIO CONTEXT</span>

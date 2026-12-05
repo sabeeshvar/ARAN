@@ -8,13 +8,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session, joinedload
 
+from backend import firebase_sync
 from backend.config import CORS_ORIGINS, DATABASE_URL, LOG_LEVEL, MODEL_PATH, PROJECT_ROOT
 from backend.database import Base, engine, get_db
 from backend.ml import get_model_info, predict_probabilities, predict_risk
@@ -138,8 +139,57 @@ def _resolve_probabilities(
     }
 
 
+ALERT_COOLDOWN_SECONDS = 30
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    """Normalize SQLite naive datetimes to UTC for safe timestamp arithmetic."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _should_create_alert(db: Session, device_id: str, now_ts: datetime) -> bool:
+    """Return True if no alert has been created for this device within the cooldown window."""
+    latest_alert = db.scalar(
+        select(Alert)
+        .where(Alert.device_id == device_id)
+        .order_by(Alert.timestamp.desc(), Alert.id.desc())
+        .limit(1)
+    )
+    if latest_alert is None or latest_alert.timestamp is None:
+        return True
+    elapsed = (_ensure_utc(now_ts) - _ensure_utc(latest_alert.timestamp)).total_seconds()
+    return elapsed >= ALERT_COOLDOWN_SECONDS
+
+
+def _run_firebase_task(sync_fn, payload: dict) -> None:
+    """Execute a Firebase sync call in a background task and never crash on failure."""
+    try:
+        sync_fn(payload)
+    except Exception:
+        logger.exception("Background Firebase sync failed in %s", getattr(sync_fn, "__name__", "sync"))
+
+
+def _alert_dict(alert: Alert) -> dict:
+    return {
+        "id": alert.id,
+        "timestamp": alert.timestamp,
+        "device_id": alert.device_id,
+        "risk_label": alert.risk_label,
+        "soil": alert.soil,
+        "rain": alert.rain,
+        "tilt": alert.tilt,
+        "turb": alert.turb,
+        "message": alert.message,
+        "acknowledged": alert.acknowledged,
+    }
+
+
 @app.post("/api/readings", response_model=ReadingResponse, status_code=201)
-def create_reading(payload: ReadingCreate, db: Session = Depends(get_db)):
+def create_reading(
+    payload: ReadingCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Store one validated device sample and its model prediction."""
     risk_label, confidence = predict_risk(
         payload.soil, payload.rain, payload.tilt, payload.turb
@@ -167,7 +217,7 @@ def create_reading(payload: ReadingCreate, db: Session = Depends(get_db)):
     )
     db.add(reading)
     alert = None
-    if risk_label == "DANGER":
+    if risk_label == "DANGER" and _should_create_alert(db, payload.device_id, reading.timestamp):
         alert = Alert(
             timestamp=reading.timestamp,
             device_id=payload.device_id,
@@ -192,7 +242,13 @@ def create_reading(payload: ReadingCreate, db: Session = Depends(get_db)):
         logger.exception("Could not save reading from device %s", payload.device_id)
         raise
     logger.info("Stored reading %s with risk %s", reading.id, risk_label)
-    return _reading_response(reading, alert.id if alert else None)
+    response_model = _reading_response(reading, alert.id if alert else None)
+    reading_payload = response_model.model_dump()
+    background_tasks.add_task(_run_firebase_task, firebase_sync.push_latest, reading_payload)
+    background_tasks.add_task(_run_firebase_task, firebase_sync.push_reading, reading_payload)
+    if alert is not None:
+        background_tasks.add_task(_run_firebase_task, firebase_sync.push_alert, _alert_dict(alert))
+    return response_model
 
 
 @app.get("/api/latest", response_model=ReadingResponse | None)
@@ -249,7 +305,11 @@ def list_alerts(
 
 
 @app.patch("/api/alerts/{alert_id}/acknowledge", response_model=AlertResponse)
-def acknowledge_alert(alert_id: int, db: Session = Depends(get_db)):
+def acknowledge_alert(
+    alert_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Mark one alert acknowledged so it can be dismissed from the dashboard."""
     alert = db.get(Alert, alert_id)
     if alert is None:
@@ -257,6 +317,7 @@ def acknowledge_alert(alert_id: int, db: Session = Depends(get_db)):
     alert.acknowledged = True
     db.commit()
     db.refresh(alert)
+    background_tasks.add_task(_run_firebase_task, firebase_sync.push_alert, _alert_dict(alert))
     return alert
 
 

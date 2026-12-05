@@ -14,9 +14,24 @@ def _origins_from_env() -> list[str]:
     return [origin.strip() for origin in value.split(",") if origin.strip()]
 
 
+def _bool_from_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _path_from_env(name: str, default_rel: str) -> Path:
+    raw = os.getenv(name, default_rel).strip()
+    path = Path(raw)
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
 DATABASE_URL = os.getenv(
     "DATABASE_URL", f"sqlite:///{(PROJECT_ROOT / 'aran.db').as_posix()}"
 )
 MODEL_PATH = Path(os.getenv("MODEL_PATH", str(PROJECT_ROOT / "ml" / "model.joblib")))
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 CORS_ORIGINS = _origins_from_env()
+FIREBASE_ENABLED = _bool_from_env("FIREBASE_ENABLED", default=False)
+FIREBASE_KEY_PATH = _path_from_env("FIREBASE_KEY_PATH", "secrets/firebase-key.json")

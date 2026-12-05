@@ -1,9 +1,14 @@
 # Environment & Secrets
+secrets/
+firebase-key*.json
+*firebase*adminsdk*.json
+*key*.json
 .env
 .env.*
 !.env.example
 *.pem
 *.key
+*.log
 *secret*
 *secrets*
 *credential*

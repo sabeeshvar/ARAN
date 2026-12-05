@@ -1,15 +1,15 @@
 # ARAN - IoT-Based Landslide Monitoring and Wireless Alert System
 
-ARAN is an IoT-based landslide monitoring and wireless alert system that collects ESP32 slope-sensor readings (`soil`, `rain`, `tilt`, `turb`), estimates landslide risk (`NORMAL`, `WATCH`, `DANGER`) with a Random Forest classifier, stores readings and alerts in SQLite, and presents live conditions and historical trends in a responsive web dashboard.
+ARAN is an IoT-based landslide monitoring and wireless alert system that collects ESP32 slope-sensor readings (`soil`, `rain`, `tilt`, `turb`), estimates landslide risk (`NORMAL`, `WATCH`, `DANGER`) with a Random Forest classifier, stores readings and alerts in SQLite with optional Firebase Firestore sync, and presents live telemetry and historical trends in a responsive control-room web dashboard.
 
-> **Important:** `ml/train.py` generates a synthetic starter dataset (`ml/data.csv`) from illustrative rules and added label noise. It is not field evidence and must not be used as a real-world safety model. Replace it with labeled readings from your experiment, retrain, and validate the model before any field use.
+> **Important (Synthetic ML Data):** `ml/train.py` generates a synthetic starter dataset (`ml/data.csv`) from illustrative rules and added label noise. The included Random Forest model (`ml/model.joblib`) is trained on this synthetic dataset and is not field evidence. Replace `ml/data.csv` with labeled readings from your experiment, retrain, and validate before any real-world deployment.
 
 ## Tech Stack
 
 - **Backend:** Python 3.10+, FastAPI, Uvicorn, Pydantic, SQLAlchemy
-- **Database:** SQLite
+- **Database & Cloud Sync:** SQLite, Firebase Firestore (`firebase-admin` + Firebase Web SDK v10)
 - **Machine Learning:** scikit-learn (Random Forest), joblib, pandas, numpy
-- **Frontend:** HTML5, CSS3, Vanilla JavaScript, Chart.js (CDN)
+- **Frontend:** HTML5, CSS3, Vanilla JavaScript, inline SVG gauges/charts, Chart.js (history page)
 - **Testing & Simulation:** pytest, httpx, custom ESP32 Python simulator
 
 ## Folder Structure
@@ -18,91 +18,100 @@ ARAN is an IoT-based landslide monitoring and wireless alert system that collect
 ARAN/
 ├── backend/
 │   ├── __init__.py
-│   ├── config.py        # Environment settings loaded from .env
-│   ├── database.py      # SQLAlchemy engine & session management
-│   ├── main.py          # FastAPI routes, API endpoints, and dashboard serving
-│   ├── ml.py            # Model loading and landslide risk inference
-│   ├── models.py        # SQLAlchemy ORM models (readings, alerts)
-│   └── schemas.py       # Pydantic request/response schemas
+│   ├── config.py          # Environment settings loaded from .env
+│   ├── database.py        # SQLAlchemy engine & session management
+│   ├── firebase_sync.py   # Background Firestore sync (latest, readings, alerts)
+│   ├── main.py            # FastAPI routes, alert throttling, and static hosting
+│   ├── ml.py              # Model loading and landslide risk inference
+│   ├── models.py          # SQLAlchemy ORM models (readings, predictions, alerts)
+│   └── schemas.py         # Pydantic request/response schemas
 ├── frontend/
-│   ├── index.html       # Live monitoring dashboard
-│   ├── history.html     # Historical readings and export view
-│   ├── style.css        # Responsive styles
-│   └── app.js           # Dashboard polling, charts, and alert handling
+│   ├── index.html         # Control-room dashboard & navigation views
+│   ├── history.html       # Historical readings, chart, and CSV export page
+│   ├── style.css          # Control-room and history styles
+│   ├── app.js             # Live polling, gauges, wires, alerts, Demo/Cloud modes
+│   └── firebase-config.js # Public Firebase web app config for Cloud Mode
 ├── ml/
 │   ├── __init__.py
-│   └── train.py         # Synthetic dataset generator and Random Forest trainer
+│   ├── data.csv           # Synthetic starter dataset
+│   ├── model.joblib       # Trained Random Forest artifact & metrics
+│   └── train.py           # Synthetic dataset generator and model trainer
 ├── simulator/
-│   └── simulate.py      # ESP32 sensor simulator (normal / heavy rain / slope movement)
+│   └── simulate.py        # ESP32 sensor simulator (NORMAL / WATCH / DANGER cycle)
 ├── tests/
-│   └── test_api.py      # API and prediction tests
-├── .env.example         # Sample environment configuration
+│   └── test_api.py        # API, ML, alert-throttling, and Firebase sync tests
+├── .env.example           # Example environment variable names/defaults
 ├── .gitignore
 ├── requirements.txt
 └── README.md
 ```
 
-## Setup Steps
+## Environment Variables (`.env`)
+
+Copy `.env.example` to `.env` and configure the following variables (names only; keep real credentials out of git):
+
+- `DATABASE_URL`
+- `CORS_ORIGINS`
+- `MODEL_PATH`
+- `LOG_LEVEL`
+- `FIREBASE_ENABLED`
+- `FIREBASE_KEY_PATH` (place your downloaded Firebase service account JSON at `secrets/firebase-key.json`)
+
+## Setup Steps (Windows)
 
 Open PowerShell in the project root folder:
 
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+python -m venv venv
+.\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-> If PowerShell blocks virtual-environment activation, run commands directly with the venv interpreter:
-> `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`
-
-### Train the Starter Model
-
-Generate the starter dataset (`ml/data.csv`) and train the Random Forest model (`ml/model.joblib`):
+Train (or retrain) the Random Forest model:
 
 ```powershell
-python -m ml.train
+python ml/train.py
 ```
-
-For real experiment data, provide `ml/data.csv` with columns `soil,rain,tilt,turb,label` (`soil`, `rain`, `turb` as percentages; `tilt` in degrees; `label` as `NORMAL`, `WATCH`, or `DANGER`) and re-run `python -m ml.train`.
 
 ## Run Steps
 
 1. **Start the FastAPI backend and dashboard:**
 
    ```powershell
-   python -m uvicorn backend.main:app --reload
+   uvicorn backend.main:app --host 0.0.0.0 --port 8000
    ```
 
 2. **Open the web interfaces:**
-   - Live Dashboard: [http://127.0.0.1:8000](http://127.0.0.1:8000)
-   - History Page: [http://127.0.0.1:8000/history](http://127.0.0.1:8000/history)
+   - Control-Room Dashboard: [http://127.0.0.1:8000](http://127.0.0.1:8000)
+   - Sensor History: [http://127.0.0.1:8000/history](http://127.0.0.1:8000/history)
    - API Docs (Swagger): [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 
-3. **Run the ESP32 simulator (optional, in a second terminal with `.venv` activated):**
+3. **Run the ESP32 simulator (optional, in a second PowerShell window with `venv` activated):**
 
    ```powershell
-   python .\simulator\simulate.py
+   python simulator/simulate.py
    ```
 
-   Stop the simulator anytime with `Ctrl+C`.
+   Stop the simulator anytime with `Ctrl+C`. You can also toggle **DEMO MODE** or **CLOUD MODE** directly in the dashboard header.
 
 4. **Run tests:**
 
    ```powershell
-   python -m pytest
+   pytest
    ```
 
 ## API Overview
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/readings` | Validate and store sensor data, run prediction, and create a `DANGER` alert when needed |
-| `GET` | `/api/latest` | Most recent reading and prediction |
-| `GET` | `/api/readings?limit=100&from=&to=` | Reading history with optional ISO-8601 date-time filters |
-| `GET` | `/api/alerts` | Recent alert history |
-| `PATCH` | `/api/alerts/{id}/acknowledge` | Acknowledge an alert from the dashboard |
+| `POST` | `/api/readings` | Store sensor reading, run ML prediction, throttle `DANGER` alerts (1 per 30s/device), and sync to Firestore |
+| `GET` | `/api/latest` | Most recent reading, prediction, and class probabilities |
+| `GET` | `/api/readings?limit=100&from=&to=` | Reading history with optional ISO-8601 filters |
+| `GET` | `/api/alerts` | Recent `DANGER` alert history with sensor snapshots |
+| `PATCH` | `/api/alerts/{id}/acknowledge` | Acknowledge an alert and sync status to Firestore |
 | `GET` | `/api/export.csv` | Download readings and predictions as CSV |
-| `GET` | `/api/model-info` | Model type, held-out accuracy, classes, and feature importance |
+| `GET` | `/api/model-info` | Model type, test accuracy, confusion matrix, and feature importance |
+| `GET` | `/api/system-info` | API health, SQLite DB size, and record counts |
+| `GET` | `/api/demo` | Non-persisted synthetic demo reading scored by the ML model |
 | `GET` | `/api/health` | Basic service health |
