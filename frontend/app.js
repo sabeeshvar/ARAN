@@ -1505,6 +1505,44 @@ function setupControls() {
     const id = Number(btn.dataset.ackId);
     if (!Number.isNaN(id)) acknowledgeAlerts([id]);
   });
+
+  // Send test alert button (ALERTS view -> POST /api/telegram/test with X-API-Key)
+  const apiKeyInput = document.getElementById("alerts-api-key");
+  const testStatusEl = document.getElementById("test-alert-status");
+  if (apiKeyInput) {
+    apiKeyInput.value = sessionStorage.getItem("aran-api-key") || "";
+    apiKeyInput.addEventListener("input", () => {
+      sessionStorage.setItem("aran-api-key", apiKeyInput.value);
+    });
+  }
+  document.getElementById("btn-send-test-alert")?.addEventListener("click", async () => {
+    const apiKey = apiKeyInput ? apiKeyInput.value.trim() : "";
+    if (!apiKey) {
+      if (testStatusEl) {
+        testStatusEl.textContent = "ENTER X-API-KEY";
+        testStatusEl.classList.remove("hidden");
+      }
+      apiKeyInput?.focus();
+      return;
+    }
+    if (testStatusEl) {
+      testStatusEl.textContent = "SENDING…";
+      testStatusEl.classList.remove("hidden");
+    }
+    try {
+      const res = await fetchJSON(`${API}/telegram/test`, {
+        method: "POST",
+        headers: { "X-API-Key": apiKey },
+      });
+      if (testStatusEl) {
+        testStatusEl.textContent = res.status === "sent" ? "SENT TO TELEGRAM" : "SKIPPED / DISABLED";
+      }
+    } catch (error) {
+      if (testStatusEl) {
+        testStatusEl.textContent = String(error.message).includes("401") ? "INVALID API KEY" : "SEND FAILED";
+      }
+    }
+  });
 }
 
 function startClock() {

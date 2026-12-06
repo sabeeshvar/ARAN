@@ -236,6 +236,17 @@ body.control-room {
   max-width: 145px;
 }
 
+.cr-api-key-input {
+  width: 120px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  border: 1px solid #7f715a;
+  background: var(--cr-well-bg);
+  color: var(--cr-panel-ink);
+  font-family: "IBM Plex Mono", "Consolas", monospace;
+  font-size: 11px;
+}
+
 .cr-cloud-switch input:checked + .cr-switch-slider {
   background: #4dabf7;
 }
