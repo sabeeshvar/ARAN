@@ -11,12 +11,15 @@ firebase-key*.json
 *.log
 *secret*
 *secrets*
+!secrets.h.example
+!firmware/ARAN_ESP32/secrets.h.example
 *credential*
 *credentials*
 *password*
 *wifi*
 wifi_config.*
 secrets.h
+firmware/ARAN_ESP32/secrets.h
 
 # Python
 __pycache__/

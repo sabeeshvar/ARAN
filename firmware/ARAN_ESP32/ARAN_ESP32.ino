@@ -1,0 +1,550 @@
+/*
+ * ARAN - IoT-Based Landslide Monitoring and Wireless Alert System
+ * Target Board: ESP32 DevKit v1 (30-pin)
+ *
+ * Sensors & Peripherals:
+ *   - I2C (SDA=21, SCL=22): SSD1306 128x64 OLED (0x3C), MPU6050 IMU (0x68, raw I2C)
+ *   - ADC1 Inputs: Soil Moisture (GPIO 34), Rain (GPIO 35), Turbidity (GPIO 32)
+ *   - Outputs: Active Buzzer (GPIO 25), Green LED (GPIO 26), Yellow LED (GPIO 27), Red LED (GPIO 14)
+ *   - Input: Mute Toggle Push-Button (GPIO 13, INPUT_PULLUP)
+ *
+ * Serial Commands (115200 baud):
+ *   - cal    : Print raw ADC readings (soil, rain, turbidity) every 500 ms for 30 s
+ *   - rebase : Re-capture current MPU6050 orientation as the 0-degree tilt baseline
+ */
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <HTTPClient.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <math.h>
+#include "secrets.h"
+
+// -----------------------------------------------------------------------------
+// Pin Definitions (ESP32 DevKit 30-pin)
+// -----------------------------------------------------------------------------
+constexpr int PIN_SDA        = 21;
+constexpr int PIN_SCL        = 22;
+constexpr int PIN_SOIL       = 34; // ADC1_CH6 (input-only)
+constexpr int PIN_RAIN       = 35; // ADC1_CH7 (input-only)
+constexpr int PIN_TURB       = 32; // ADC1_CH4
+constexpr int PIN_BUZZER     = 25;
+constexpr int PIN_LED_GREEN  = 26;
+constexpr int PIN_LED_YELLOW = 27;
+constexpr int PIN_LED_RED    = 14;
+constexpr int PIN_BUTTON     = 13; // Active-LOW mute button (internal pull-up)
+
+// -----------------------------------------------------------------------------
+// Calibration Constants (Run Serial command "cal" to tune for your sensors)
+// -----------------------------------------------------------------------------
+constexpr int SOIL_DRY   = 3200; // Raw ADC in dry air
+constexpr int SOIL_WET   = 1400; // Raw ADC in saturated soil / water
+constexpr int RAIN_DRY   = 4095; // Raw ADC when rain plate is dry
+constexpr int RAIN_WET   = 1200; // Raw ADC during heavy rain
+constexpr int TURB_CLEAR = 3200; // Raw ADC in clear water
+constexpr int TURB_MUDDY = 1200; // Raw ADC in muddy runoff
+
+// -----------------------------------------------------------------------------
+// Risk Rule Thresholds
+// -----------------------------------------------------------------------------
+constexpr float THRESH_SOIL = 70.0f; // %
+constexpr float THRESH_RAIN = 50.0f; // %
+constexpr float THRESH_TILT = 5.0f;  // degrees change from baseline
+constexpr float THRESH_TURB = 60.0f; // %
+
+// -----------------------------------------------------------------------------
+// Network & Timing Constants
+// -----------------------------------------------------------------------------
+constexpr uint8_t  OLED_ADDR         = 0x3C;
+constexpr uint8_t  MPU_ADDR          = 0x68;
+constexpr uint32_t WIFI_BOOT_WAIT_MS = 15000;
+constexpr uint32_t WIFI_RETRY_MS     = 10000;
+constexpr uint32_t POST_INTERVAL_MS  = 2000;
+constexpr uint32_t HTTP_TIMEOUT_MS   = 2000;
+constexpr uint32_t SAMPLE_MS         = 250;
+constexpr uint32_t OLED_REFRESH_MS   = 300;
+constexpr uint32_t CAL_DURATION_MS   = 30000;
+constexpr uint32_t CAL_PRINT_MS      = 500;
+
+constexpr const char* AP_SSID     = "ARAN";
+constexpr const char* AP_PASS     = "aran1234";
+
+enum RiskLevel : uint8_t {
+  RISK_SAFE = 0,
+  RISK_WARNING = 1,
+  RISK_DANGER = 2
+};
+
+// -----------------------------------------------------------------------------
+// Global State
+// -----------------------------------------------------------------------------
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+WebServer apServer(80);
+
+bool oledReady     = false;
+bool mpuReady      = false;
+bool apMode        = false;
+bool serverOnline  = false;
+int  lastHttpCode  = 0;
+
+// MPU6050 baseline unit vector
+float baseAx = 0.0f, baseAy = 0.0f, baseAz = 1.0f;
+
+// Latest sensor values
+int   rawSoil = 0, rawRain = 0, rawTurb = 0;
+float soilPct = 0.0f, rainPct = 0.0f, tiltDeg = 0.0f, turbPct = 0.0f;
+uint8_t   activeRules = 0;
+RiskLevel currentRisk = RISK_SAFE;
+
+// Mute button state
+bool     buzzerMuted     = false;
+bool     lastBtnReading  = HIGH;
+bool     stableBtnState  = HIGH;
+uint32_t lastDebounceMs  = 0;
+
+// Non-blocking timers
+uint32_t lastSampleMs    = 0;
+uint32_t lastOledMs      = 0;
+uint32_t lastPostMs      = 0;
+uint32_t lastWifiRetryMs = 0;
+uint32_t lastBuzzerMs    = 0;
+bool     buzzerPhase     = false;
+
+// Serial calibration mode state
+bool     calActive       = false;
+uint32_t calEndMs        = 0;
+uint32_t lastCalPrintMs  = 0;
+String   serialLine;
+
+// -----------------------------------------------------------------------------
+// Helper Functions
+// -----------------------------------------------------------------------------
+float mapClampedPercent(int raw, int dryOrClearVal, int wetOrMuddyVal) {
+  if (dryOrClearVal == wetOrMuddyVal) return 0.0f;
+  float pct = (static_cast<float>(raw - dryOrClearVal) * 100.0f) /
+              static_cast<float>(wetOrMuddyVal - dryOrClearVal);
+  if (pct < 0.0f) pct = 0.0f;
+  if (pct > 100.0f) pct = 100.0f;
+  return pct;
+}
+
+int readAveragedAdc(int pin, uint8_t samples = 8) {
+  uint32_t total = 0;
+  for (uint8_t i = 0; i < samples; ++i) {
+    total += analogRead(pin);
+  }
+  return static_cast<int>(total / samples);
+}
+
+bool initMpu6050() {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x6B); // PWR_MGMT_1
+  Wire.write(0x00); // Wake up MPU6050
+  if (Wire.endTransmission(true) != 0) {
+    return false;
+  }
+  delay(50);
+  return true;
+}
+
+bool readMpuAccel(float& ax, float& ay, float& az) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x3B); // ACCEL_XOUT_H
+  if (Wire.endTransmission(false) != 0) {
+    return false;
+  }
+  uint8_t count = Wire.requestFrom(MPU_ADDR, static_cast<uint8_t>(6));
+  if (count < 6) {
+    return false;
+  }
+  int16_t rawX = (static_cast<int16_t>(Wire.read()) << 8) | Wire.read();
+  int16_t rawY = (static_cast<int16_t>(Wire.read()) << 8) | Wire.read();
+  int16_t rawZ = (static_cast<int16_t>(Wire.read()) << 8) | Wire.read();
+
+  ax = static_cast<float>(rawX) / 16384.0f;
+  ay = static_cast<float>(rawY) / 16384.0f;
+  az = static_cast<float>(rawZ) / 16384.0f;
+  return true;
+}
+
+void storeTiltBaseline() {
+  float sumX = 0.0f, sumY = 0.0f, sumZ = 0.0f;
+  uint8_t valid = 0;
+  for (uint8_t i = 0; i < 16; ++i) {
+    float ax, ay, az;
+    if (readMpuAccel(ax, ay, az)) {
+      sumX += ax;
+      sumY += ay;
+      sumZ += az;
+      valid++;
+    }
+    delay(10);
+  }
+  if (valid > 0) {
+    float mag = sqrtf(sumX * sumX + sumY * sumY + sumZ * sumZ);
+    if (mag > 0.001f) {
+      baseAx = sumX / mag;
+      baseAy = sumY / mag;
+      baseAz = sumZ / mag;
+      mpuReady = true;
+      Serial.println(F("[MPU6050] Tilt baseline stored."));
+      return;
+    }
+  }
+  Serial.println(F("[MPU6050] Failed to read baseline; retaining previous baseline."));
+}
+
+float computeTiltChangeDeg() {
+  float ax, ay, az;
+  if (!readMpuAccel(ax, ay, az)) {
+    return tiltDeg; // Retain last reading if I2C read transiently fails
+  }
+  float mag = sqrtf(ax * ax + ay * ay + az * az);
+  if (mag < 0.001f) return tiltDeg;
+
+  float dot = (ax / mag) * baseAx + (ay / mag) * baseAy + (az / mag) * baseAz;
+  if (dot > 1.0f) dot = 1.0f;
+  if (dot < -1.0f) dot = -1.0f;
+
+  float deg = acosf(dot) * (180.0f / PI);
+  if (deg < 0.0f) deg = 0.0f;
+  if (deg > 90.0f) deg = 90.0f;
+  return deg;
+}
+
+const char* riskLabelText(RiskLevel level) {
+  switch (level) {
+    case RISK_DANGER:  return "DANGER";
+    case RISK_WARNING: return "WARNING";
+    default:           return "SAFE";
+  }
+}
+
+void sampleSensorsAndEvaluate() {
+  rawSoil = readAveragedAdc(PIN_SOIL);
+  rawRain = readAveragedAdc(PIN_RAIN);
+  rawTurb = readAveragedAdc(PIN_TURB);
+
+  soilPct = mapClampedPercent(rawSoil, SOIL_DRY, SOIL_WET);
+  rainPct = mapClampedPercent(rawRain, RAIN_DRY, RAIN_WET);
+  turbPct = mapClampedPercent(rawTurb, TURB_CLEAR, TURB_MUDDY);
+  tiltDeg = mpuReady ? computeTiltChangeDeg() : 0.0f;
+
+  uint8_t hits = 0;
+  if (soilPct >= THRESH_SOIL) hits++;
+  if (rainPct >= THRESH_RAIN) hits++;
+  if (tiltDeg >= THRESH_TILT) hits++;
+  if (turbPct >= THRESH_TURB) hits++;
+  activeRules = hits;
+
+  if (hits >= 3) {
+    currentRisk = RISK_DANGER;
+  } else if (hits == 2) {
+    currentRisk = RISK_WARNING;
+  } else {
+    currentRisk = RISK_SAFE;
+  }
+}
+
+void handleMuteButton() {
+  bool reading = digitalRead(PIN_BUTTON);
+  uint32_t now = millis();
+  if (reading != lastBtnReading) {
+    lastDebounceMs = now;
+    lastBtnReading = reading;
+  }
+  if ((now - lastDebounceMs) > 50 && reading != stableBtnState) {
+    stableBtnState = reading;
+    if (stableBtnState == LOW) {
+      buzzerMuted = !buzzerMuted;
+      Serial.print(F("[BTN] Buzzer "));
+      Serial.println(buzzerMuted ? F("MUTED") : F("UNMUTED"));
+      if (buzzerMuted) {
+        digitalWrite(PIN_BUZZER, LOW);
+      }
+    }
+  }
+}
+
+void updateLedsAndBuzzer() {
+  uint32_t now = millis();
+
+  digitalWrite(PIN_LED_GREEN,  currentRisk == RISK_SAFE    ? HIGH : LOW);
+  digitalWrite(PIN_LED_YELLOW, currentRisk == RISK_WARNING ? HIGH : LOW);
+
+  if (currentRisk == RISK_DANGER) {
+    bool blink = ((now / 250) % 2) == 0;
+    digitalWrite(PIN_LED_RED, blink ? HIGH : LOW);
+  } else {
+    digitalWrite(PIN_LED_RED, LOW);
+  }
+
+  if (buzzerMuted || currentRisk == RISK_SAFE) {
+    digitalWrite(PIN_BUZZER, LOW);
+    return;
+  }
+
+  if (currentRisk == RISK_WARNING) {
+    if (now - lastBuzzerMs >= (buzzerPhase ? 150UL : 3850UL)) {
+      lastBuzzerMs = now;
+      buzzerPhase = !buzzerPhase;
+      digitalWrite(PIN_BUZZER, buzzerPhase ? HIGH : LOW);
+    }
+  } else if (currentRisk == RISK_DANGER) {
+    if (now - lastBuzzerMs >= 250UL) {
+      lastBuzzerMs = now;
+      buzzerPhase = !buzzerPhase;
+      digitalWrite(PIN_BUZZER, buzzerPhase ? HIGH : LOW);
+    }
+  }
+}
+
+void updateOled() {
+  if (!oledReady) return;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.print(F("ARAN "));
+  display.print(riskLabelText(currentRisk));
+  if (buzzerMuted) {
+    display.print(F(" [MUTE]"));
+  }
+
+  display.setCursor(0, 16);
+  display.printf("SOIL:%5.1f%% RAIN:%4.0f%%", soilPct, rainPct);
+
+  display.setCursor(0, 28);
+  display.printf("TILT:%4.1fdg TURB:%4.0f%%", tiltDeg, turbPct);
+
+  display.setCursor(0, 42);
+  display.printf("RULES ACTIVE: %u / 4", activeRules);
+
+  display.setCursor(0, 54);
+  if (apMode) {
+    display.print(F("AP:192.168.4.1"));
+  } else {
+    display.print(WiFi.status() == WL_CONNECTED ? F("WiFi:OK ") : F("WiFi:-- "));
+    display.print(serverOnline ? F("SRV:OK") : F("SRV:ERR"));
+  }
+  display.display();
+}
+
+void postReadingToServer() {
+  if (apMode || WiFi.status() != WL_CONNECTED) {
+    serverOnline = false;
+    return;
+  }
+
+  int rssiVal = static_cast<int>(WiFi.RSSI());
+  if (rssiVal < -120) rssiVal = -120;
+  if (rssiVal > 0)    rssiVal = 0;
+
+  uint32_t freeHeap = ESP.getFreeHeap();
+  uint32_t uptimeS  = millis() / 1000UL;
+
+  char payload[256];
+  snprintf(
+      payload,
+      sizeof(payload),
+      "{\"device_id\":\"%s\",\"soil\":%.2f,\"rain\":%.2f,\"tilt\":%.2f,"
+      "\"turb\":%.2f,\"rssi\":%d,\"free_heap\":%lu,\"uptime_s\":%lu}",
+      DEVICE_ID,
+      soilPct,
+      rainPct,
+      tiltDeg,
+      turbPct,
+      rssiVal,
+      static_cast<unsigned long>(freeHeap),
+      static_cast<unsigned long>(uptimeS));
+
+  HTTPClient http;
+  String endpoint = String(SERVER_URL) + "/api/readings";
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
+
+  if (!http.begin(endpoint)) {
+    serverOnline = false;
+    return;
+  }
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-API-Key", API_KEY);
+
+  lastHttpCode = http.POST(reinterpret_cast<uint8_t*>(payload), strlen(payload));
+  http.end();
+
+  serverOnline = (lastHttpCode >= 200 && lastHttpCode < 300);
+  if (!serverOnline) {
+    Serial.printf("[HTTP] POST failed (code=%d)\n", lastHttpCode);
+  }
+}
+
+void handleApRoot() {
+  String html = F(
+      "<!doctype html><html><head><meta charset='utf-8'>"
+      "<meta http-equiv='refresh' content='2'>"
+      "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+      "<title>ARAN AP Fallback</title>"
+      "<style>body{font-family:monospace;background:#191c1e;color:#f3ecde;padding:20px;}"
+      ".card{max-width:420px;margin:auto;padding:16px;border-radius:10px;background:#262b2f;border:1px solid #4e565e;}"
+      ".risk{font-size:22px;font-weight:bold;margin:8px 0;}"
+      ".row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #383e44;}"
+      "</style></head><body><div class='card'>"
+      "<h2>ARAN ESP32 (AP MODE)</h2>");
+  html += "<div class='risk'>STATUS: " + String(riskLabelText(currentRisk)) + " (" + String(activeRules) + "/4)</div>";
+  html += "<div class='row'><span>Soil Moisture</span><strong>" + String(soilPct, 1) + " %</strong></div>";
+  html += "<div class='row'><span>Rain Intensity</span><strong>" + String(rainPct, 1) + " %</strong></div>";
+  html += "<div class='row'><span>Slope Tilt</span><strong>" + String(tiltDeg, 1) + " deg</strong></div>";
+  html += "<div class='row'><span>Turbidity</span><strong>" + String(turbPct, 1) + " %</strong></div>";
+  html += "<div class='row'><span>Buzzer</span><strong>" + String(buzzerMuted ? "MUTED" : "ACTIVE") + "</strong></div>";
+  html += "<div class='row'><span>Uptime</span><strong>" + String(millis() / 1000UL) + " s</strong></div>";
+  html += F("</div></body></html>");
+  apServer.send(200, "text/html", html);
+}
+
+void startApFallback() {
+  apMode = true;
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  apServer.on("/", HTTP_GET, handleApRoot);
+  apServer.begin();
+  Serial.print(F("[WiFi] Fallback AP active. SSID=ARAN IP="));
+  Serial.println(WiFi.softAPIP());
+}
+
+void handleSerialCommands() {
+  while (Serial.available() > 0) {
+    char ch = static_cast<char>(Serial.read());
+    if (ch == '\r') continue;
+    if (ch == '\n') {
+      serialLine.trim();
+      serialLine.toLowerCase();
+      if (serialLine == "cal") {
+        calActive = true;
+        calEndMs = millis() + CAL_DURATION_MS;
+        lastCalPrintMs = 0;
+        Serial.println(F("[CAL] Printing raw ADC for 30 s..."));
+      } else if (serialLine == "rebase") {
+        storeTiltBaseline();
+      } else if (serialLine.length() > 0) {
+        Serial.println(F("[CMD] Unknown command. Use 'cal' or 'rebase'."));
+      }
+      serialLine = "";
+    } else if (serialLine.length() < 64) {
+      serialLine += ch;
+    }
+  }
+
+  if (calActive) {
+    uint32_t now = millis();
+    if (static_cast<int32_t>(now - calEndMs) >= 0) {
+      calActive = false;
+      Serial.println(F("[CAL] Finished 30 s calibration stream."));
+    } else if (now - lastCalPrintMs >= CAL_PRINT_MS) {
+      lastCalPrintMs = now;
+      Serial.printf("RAW ADC -> Soil: %d | Rain: %d | Turb: %d\n", rawSoil, rawRain, rawTurb);
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Arduino Setup & Main Loop
+// -----------------------------------------------------------------------------
+void setup() {
+  Serial.begin(115200);
+  analogReadResolution(12);
+
+  pinMode(PIN_SOIL, INPUT);
+  pinMode(PIN_RAIN, INPUT);
+  pinMode(PIN_TURB, INPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_LED_GREEN, OUTPUT);
+  pinMode(PIN_LED_YELLOW, OUTPUT);
+  pinMode(PIN_LED_RED, OUTPUT);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+
+  digitalWrite(PIN_BUZZER, LOW);
+  digitalWrite(PIN_LED_GREEN, LOW);
+  digitalWrite(PIN_LED_YELLOW, LOW);
+  digitalWrite(PIN_LED_RED, LOW);
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  oledReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+  if (oledReady) {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(0, 0);
+    display.println(F("ARAN EDGE NODE"));
+    display.setCursor(0, 16);
+    display.println(F("Connecting Wi-Fi..."));
+    display.display();
+  }
+
+  mpuReady = initMpu6050();
+  if (mpuReady) {
+    storeTiltBaseline();
+  } else {
+    Serial.println(F("[MPU6050] Not detected at 0x68."));
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.print(F("[WiFi] Connecting"));
+
+  uint32_t bootStart = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - bootStart) < WIFI_BOOT_WAIT_MS) {
+    handleMuteButton();
+    delay(250);
+    Serial.print('.');
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print(F("[WiFi] Connected. IP="));
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println(F("[WiFi] Timeout after 15 s; starting AP fallback."));
+    startApFallback();
+  }
+}
+
+void loop() {
+  uint32_t now = millis();
+
+  handleMuteButton();
+  handleSerialCommands();
+
+  if (now - lastSampleMs >= SAMPLE_MS) {
+    lastSampleMs = now;
+    sampleSensorsAndEvaluate();
+  }
+
+  updateLedsAndBuzzer();
+
+  if (now - lastOledMs >= OLED_REFRESH_MS) {
+    lastOledMs = now;
+    updateOled();
+  }
+
+  if (apMode) {
+    apServer.handleClient();
+    return;
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    serverOnline = false;
+    if (now - lastWifiRetryMs >= WIFI_RETRY_MS) {
+      lastWifiRetryMs = now;
+      WiFi.reconnect();
+    }
+  } else if (now - lastPostMs >= POST_INTERVAL_MS) {
+    lastPostMs = now;
+    postReadingToServer();
+  }
+}
