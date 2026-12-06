@@ -7,7 +7,7 @@ ARAN is an IoT-based landslide monitoring and wireless alert system that collect
 ## Tech Stack
 
 - **Backend:** Python 3.10+, FastAPI, Uvicorn, Pydantic, SQLAlchemy
-- **Database & Cloud Sync:** SQLite, Firebase Firestore (`firebase-admin` + Firebase Web SDK v10)
+- **Database & Cloud Sync:** SQLite (local primary), Supabase Postgres + Realtime (`supabase-py` + `supabase-js` v2 default cloud mirror), optional legacy Firebase Firestore (`firebase-admin`, disabled by default)
 - **Machine Learning:** scikit-learn (Random Forest), joblib, pandas, numpy
 - **Frontend:** HTML5, CSS3, Vanilla JavaScript, inline SVG gauges/charts, Chart.js (history page)
 - **Testing & Simulation:** pytest, httpx, custom ESP32 Python simulator
@@ -20,7 +20,8 @@ ARAN/
 │   ├── __init__.py
 │   ├── config.py          # Environment settings loaded from .env
 │   ├── database.py        # SQLAlchemy engine & session management
-│   ├── firebase_sync.py   # Background Firestore sync (latest, readings, alerts)
+│   ├── firebase_sync.py   # Optional legacy Firestore sync (disabled by default)
+│   ├── supabase_sync.py   # Default Supabase Postgres sync (readings, latest, alerts)
 │   ├── main.py            # FastAPI routes, alert throttling, and static hosting
 │   ├── ml.py              # Model loading and landslide risk inference
 │   ├── models.py          # SQLAlchemy ORM models (readings, predictions, alerts)
@@ -30,7 +31,10 @@ ARAN/
 │   ├── history.html       # Historical readings, chart, and CSV export page
 │   ├── style.css          # Control-room and history styles
 │   ├── app.js             # Live polling, gauges, wires, alerts, Demo/Cloud modes
-│   └── firebase-config.js # Public Firebase web app config for Cloud Mode
+│   ├── supabase-config.js # Public Supabase URL & Publishable key for Cloud Mode
+│   └── firebase-config.js # Legacy Firebase web config
+├── scripts/
+│   └── export_to_supabase.py # Idempotent SQLite-to-Supabase backfill script
 ├── ml/
 │   ├── __init__.py
 │   ├── data.csv           # Synthetic starter dataset
@@ -54,8 +58,22 @@ Copy `.env.example` to `.env` and configure the following variables (names only;
 - `CORS_ORIGINS`
 - `MODEL_PATH`
 - `LOG_LEVEL`
-- `FIREBASE_ENABLED`
-- `FIREBASE_KEY_PATH` (place your downloaded Firebase service account JSON at `secrets/firebase-key.json`)
+- `SUPABASE_ENABLED`
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_KEY`
+- `FIREBASE_ENABLED` (default `false`)
+- `FIREBASE_KEY_PATH` (only needed if `FIREBASE_ENABLED=true`)
+
+### Supabase Setup
+
+1. Create the `readings`, `latest`, and `alerts` tables in your Supabase Postgres project and enable Realtime on `latest` and `alerts`.
+2. Add `SUPABASE_ENABLED=true`, `SUPABASE_URL`, and `SUPABASE_SERVICE_KEY` to `.env` (never commit `.env`).
+3. Paste your Supabase **Publishable (anon)** key into `frontend/supabase-config.js` to use **CLOUD MODE** in the dashboard.
+4. *(Optional)* Backfill existing local SQLite history to Supabase:
+
+```powershell
+python scripts/export_to_supabase.py
+```
 
 ## Setup Steps (Windows)
 
