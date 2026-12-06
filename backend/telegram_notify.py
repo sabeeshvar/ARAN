@@ -7,6 +7,7 @@ and log a short warning only so local ingestion never blocks or fails.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from datetime import datetime, timezone
 from typing import Any
@@ -21,6 +22,28 @@ REQUEST_TIMEOUT_SEC = 3.0
 
 _state_lock = threading.Lock()
 _in_danger_episode: dict[str, bool] = {}
+
+
+class _RedactTelegramTokenFilter(logging.Filter):
+    """Prevent httpx INFO logs from ever printing the Telegram bot token."""
+
+    _BOT_PATH_RE = re.compile(r"/bot[^/\s]+/")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str) and "/bot" in record.msg:
+            record.msg = self._BOT_PATH_RE.sub("/bot***REDACTED***/", record.msg)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    self._BOT_PATH_RE.sub("/bot***REDACTED***/", str(a))
+                    if "/bot" in str(a)
+                    else a
+                    for a in record.args
+                )
+        return True
+
+
+logging.getLogger("httpx").addFilter(_RedactTelegramTokenFilter())
 
 
 def reset_notify_state() -> None:
@@ -50,7 +73,7 @@ def _format_local_time(ts_value: Any) -> str:
     return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z").strip()
 
 
-def send_message(text: str) -> bool:
+def send_message(text: str, *, kind: str = "message", device_id: str | None = None) -> bool:
     """Send a Telegram message via Bot API with a 3-second timeout. Never raises."""
     if not _is_configured():
         return False
@@ -63,7 +86,23 @@ def send_message(text: str) -> bool:
             timeout=REQUEST_TIMEOUT_SEC,
         )
         response.raise_for_status()
+        if device_id:
+            logger.info("Telegram %s sent (device=%s)", kind, device_id)
+        else:
+            logger.info("Telegram %s sent", kind)
         return True
+    except httpx.HTTPStatusError as exc:
+        desc = ""
+        try:
+            desc = str(exc.response.json().get("description", ""))
+        except Exception:
+            desc = ""
+        logger.warning(
+            "Telegram send failed (status=%s%s)",
+            exc.response.status_code,
+            f", desc={desc}" if desc else "",
+        )
+        return False
     except Exception as exc:
         logger.warning("Telegram send skipped (%s)", type(exc).__name__)
         return False
@@ -88,7 +127,7 @@ def notify_danger_alert(reading_data: dict[str, Any], alert_data: dict[str, Any]
         f"Time: {local_ts}\n"
         f"Dashboard: {config.DASHBOARD_URL}"
     )
-    return send_message(text)
+    return send_message(text, kind="DANGER alert", device_id=device_id)
 
 
 def notify_recovery_if_needed(reading_data: dict[str, Any]) -> bool:
@@ -105,7 +144,7 @@ def notify_recovery_if_needed(reading_data: dict[str, Any]) -> bool:
         f"Time: {local_ts}\n"
         f"Dashboard: {config.DASHBOARD_URL}"
     )
-    return send_message(text)
+    return send_message(text, kind="recovery back to NORMAL", device_id=device_id)
 
 
 def send_test_alert() -> bool:
@@ -116,4 +155,4 @@ def send_test_alert() -> bool:
         f"Time: {local_ts}\n"
         f"Dashboard: {config.DASHBOARD_URL}"
     )
-    return send_message(text)
+    return send_message(text, kind="test alert")
