@@ -22,6 +22,7 @@ ARAN/
 │   ├── database.py        # SQLAlchemy engine & session management
 │   ├── firebase_sync.py   # Optional legacy Firestore sync (disabled by default)
 │   ├── supabase_sync.py   # Default Supabase Postgres sync (readings, latest, alerts)
+│   ├── telegram_notify.py # Optional Telegram Bot API DANGER & recovery alerts
 │   ├── main.py            # FastAPI routes, alert throttling, and static hosting
 │   ├── ml.py              # Model loading and landslide risk inference
 │   ├── models.py          # SQLAlchemy ORM models (readings, predictions, alerts)
@@ -61,6 +62,11 @@ Copy `.env.example` to `.env` and configure the following variables (names only;
 - `SUPABASE_ENABLED`
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_KEY`
+- `TELEGRAM_ENABLED`
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_CHAT_ID`
+- `DASHBOARD_URL`
+- `API_KEY`
 - `FIREBASE_ENABLED` (default `false`)
 - `FIREBASE_KEY_PATH` (only needed if `FIREBASE_ENABLED=true`)
 
@@ -74,6 +80,17 @@ Copy `.env.example` to `.env` and configure the following variables (names only;
 ```powershell
 python scripts/export_to_supabase.py
 ```
+
+### Telegram Alerts Setup
+
+1. In Telegram, message **@BotFather**, run `/newbot`, follow the prompts, and copy the bot token.
+2. Start a chat with your new bot (press **Start**), then find your numeric Chat ID using **@userinfobot** or by opening `https://api.telegram.org/bot<TOKEN>/getUpdates` after sending a message.
+3. Add these keys to `.env` (never commit `.env`):
+   - `TELEGRAM_ENABLED=true`
+   - `TELEGRAM_BOT_TOKEN`
+   - `TELEGRAM_CHAT_ID`
+   - `DASHBOARD_URL` (e.g. `http://127.0.0.1:8000`)
+   - `API_KEY` (required as `X-API-Key` for `POST /api/telegram/test` and the **Send test alert** button)
 
 ## Setup Steps (Windows)
 
