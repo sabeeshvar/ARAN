@@ -28,13 +28,14 @@
 
       <div class="cr-ticker-meta">
         <span class="cr-demo-badge hidden" data-demo-badge aria-live="polite">DEMO DATA</span>
-        <span class="cr-cloud-badge hidden" data-cloud-badge aria-live="polite">CLOUD</span>
+        <span class="cr-cloud-badge hidden" data-cloud-badge aria-live="polite">Cloud: offline</span>
+        <select id="cloud-device-select" class="cr-device-select hidden" aria-label="Select cloud device"></select>
         <label class="cr-demo-switch" for="demo-toggle" title="Toggle simulated demo mode">
           <input type="checkbox" id="demo-toggle" aria-label="Enable demo mode">
           <span class="cr-switch-slider" aria-hidden="true"></span>
           <span class="cr-switch-label">DEMO MODE</span>
         </label>
-        <label class="cr-demo-switch cr-cloud-switch" for="cloud-toggle" title="Toggle Firestore Cloud Mode">
+        <label class="cr-demo-switch cr-cloud-switch" for="cloud-toggle" title="Toggle Supabase Cloud Mode">
           <input type="checkbox" id="cloud-toggle" aria-label="Enable cloud mode">
           <span class="cr-switch-slider" aria-hidden="true"></span>
           <span class="cr-switch-label">CLOUD MODE</span>
@@ -714,7 +715,7 @@
                     <button type="button" class="cr-hw-btn" id="sys-demo-btn">TOGGLE DEMO</button>
                   </div>
                   <div class="cr-setting-row">
-                    <span>FIRESTORE CLOUD MODE</span>
+                    <span>SUPABASE CLOUD MODE</span>
                     <button type="button" class="cr-hw-btn" id="sys-cloud-btn">TOGGLE CLOUD</button>
                   </div>
                   <div class="cr-setting-row">

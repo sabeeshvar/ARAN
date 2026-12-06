@@ -213,8 +213,27 @@ body.control-room {
   font-family: "IBM Plex Mono", "Consolas", monospace;
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
   box-shadow: 0 0 8px rgba(77, 171, 247, 0.45);
+}
+
+.cr-cloud-badge.cloud-offline {
+  background: #fad7d4;
+  border-color: #c4443b;
+  color: #7d150e;
+  box-shadow: none;
+}
+
+.cr-device-select {
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #14171a;
+  border: 1px solid #40484f;
+  color: #ece4d4;
+  font-family: "IBM Plex Mono", "Consolas", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  max-width: 145px;
 }
 
 .cr-cloud-switch input:checked + .cr-switch-slider {

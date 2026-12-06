@@ -9,6 +9,8 @@
 const API = "/api";
 const isHistoryPage = document.body.dataset.page === "history";
 const NODE_OFFLINE_SEC = 5;
+const CLOUD_OFFLINE_SEC = 10;
+const CLOUD_DEVICE_STORAGE_KEY = "aran-cloud-device";
 const THRESHOLDS = { soil: 70, rain: 50, tilt: 5, turb: 60 };
 const chartColors = { soil: "#58a77b", rain: "#72a8cf", turb: "#998ac1" };
 
@@ -17,7 +19,10 @@ let historyChart = null;
 let alertMuted = localStorage.getItem("aran-alert-muted") === "true";
 let demoMode = false;
 let cloudMode = false;
-let cloudUnsubs = [];
+let cloudClient = null;
+let cloudChannel = null;
+let cloudLatestRows = [];
+let selectedCloudDevice = localStorage.getItem(CLOUD_DEVICE_STORAGE_KEY) || null;
 let cloudLatestReading = null;
 let cloudReadings = [];
 let cloudAlerts = [];
@@ -944,36 +949,92 @@ function updateDemoBadges() {
 function updateCloudBadges() {
   document.querySelectorAll("[data-cloud-badge]").forEach((el) => {
     el.classList.toggle("hidden", !cloudMode);
+    el.classList.toggle("cloud-offline", cloudMode && !cloudOnline);
+    el.textContent = cloudOnline ? "Cloud: connected" : "Cloud: offline";
   });
+  const devSelect = document.getElementById("cloud-device-select");
+  if (devSelect) devSelect.classList.toggle("hidden", !cloudMode);
 }
 
-function normalizeTimestampValue(ts) {
-  if (!ts) return new Date().toISOString();
-  if (typeof ts.toDate === "function") return ts.toDate().toISOString();
-  if (typeof ts.seconds === "number") return new Date(ts.seconds * 1000).toISOString();
-  return String(ts);
+function chooseDefaultCloudDevice(rows) {
+  const sorted = [...rows].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  if (selectedCloudDevice && sorted.some((r) => r.device_id === selectedCloudDevice)) {
+    return selectedCloudDevice;
+  }
+  const preferred = sorted.find(
+    (r) => String(r.device_id).startsWith("ARAN") || String(r.device_id).startsWith("ESP32-SIM")
+  );
+  return preferred ? preferred.device_id : sorted[0]?.device_id || null;
 }
 
-function normalizeFirestoreDoc(docSnap) {
-  const data = docSnap.data() || {};
+function syncCloudDeviceDropdown() {
+  const select = document.getElementById("cloud-device-select");
+  if (!select) return;
+  const sorted = [...cloudLatestRows].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  selectedCloudDevice = chooseDefaultCloudDevice(sorted);
+  if (selectedCloudDevice) {
+    localStorage.setItem(CLOUD_DEVICE_STORAGE_KEY, selectedCloudDevice);
+  }
+  if (!sorted.length) {
+    select.innerHTML = '<option value="">NO DEVICES</option>';
+    cloudLatestReading = null;
+    return;
+  }
+  select.innerHTML = sorted
+    .map((r) => `<option value="${escapeHTML(r.device_id)}">${escapeHTML(r.device_id)}</option>`)
+    .join("");
+  if (selectedCloudDevice) select.value = selectedCloudDevice;
+  cloudLatestReading = sorted.find((r) => r.device_id === selectedCloudDevice) || sorted[0] || null;
+}
+
+async function fetchCloudDeviceHistory(deviceId) {
+  if (!cloudClient || !cloudMode) return;
+  let readingsQuery = cloudClient.from("readings").select("*").order("ts", { ascending: false }).limit(50);
+  let alertsQuery = cloudClient.from("alerts").select("*").order("ts", { ascending: false }).limit(25);
+  if (deviceId) {
+    readingsQuery = readingsQuery.eq("device_id", deviceId);
+    alertsQuery = alertsQuery.eq("device_id", deviceId);
+  }
+  const [readingsRes, alertsRes] = await Promise.all([readingsQuery, alertsQuery]);
+  if (!readingsRes.error) {
+    cloudReadings = (readingsRes.data || []).map(normalizeSupabaseRow);
+  }
+  if (!alertsRes.error) {
+    cloudAlerts = (alertsRes.data || []).map(normalizeSupabaseRow);
+  }
+  renderCloudSnapshot();
+}
+
+function normalizeSupabaseRow(row) {
+  if (!row) return null;
+  const hasProbs =
+    row.p_normal !== undefined ||
+    row.p_watch !== undefined ||
+    row.p_danger !== undefined;
   return {
-    id: data.id ?? docSnap.id,
-    device_id: data.device_id ?? docSnap.id,
-    ...data,
-    timestamp: normalizeTimestampValue(data.timestamp),
+    ...row,
+    timestamp: row.ts || row.timestamp || new Date().toISOString(),
+    probabilities: hasProbs
+      ? {
+          NORMAL: Number(row.p_normal ?? 0),
+          WATCH: Number(row.p_watch ?? 0),
+          DANGER: Number(row.p_danger ?? 0),
+        }
+      : row.probabilities || null,
   };
 }
 
 function stopCloudListeners() {
-  cloudUnsubs.forEach((unsub) => {
+  if (cloudClient && cloudChannel) {
     try {
-      unsub();
+      cloudClient.removeChannel(cloudChannel);
     } catch (_) {
       // Ignore cleanup errors
     }
-  });
-  cloudUnsubs = [];
+  }
+  cloudChannel = null;
   cloudOnline = false;
+  cloudLatestRows = [];
   cloudLatestReading = null;
   cloudReadings = [];
   cloudAlerts = [];
@@ -981,6 +1042,7 @@ function stopCloudListeners() {
 
 function renderCloudSnapshot() {
   if (!cloudMode) return;
+  updateCloudBadges();
   const pollBadge = document.getElementById("poll-badge");
   const headerLed = document.getElementById("header-live-led");
   const statusSummary = document.getElementById("status-summary-tag");
@@ -989,7 +1051,7 @@ function renderCloudSnapshot() {
   setTag("tag-power", "ONLINE", "online");
   setTag("tag-server", cloudOnline ? "ONLINE" : "OFFLINE", cloudOnline ? "online" : "offline");
   if (pollBadge) {
-    pollBadge.textContent = cloudOnline ? "CLOUD · LIVE" : "CLOUD ERR";
+    pollBadge.textContent = cloudOnline ? "CLOUD · LIVE" : "CLOUD OFFLINE";
     pollBadge.classList.toggle("offline", !cloudOnline);
   }
   headerLed?.classList.toggle("offline", !cloudOnline);
@@ -997,13 +1059,13 @@ function renderCloudSnapshot() {
   let nodeState = "waiting";
   if (cloudLatestReading) {
     const ageSec = (Date.now() - new Date(cloudLatestReading.timestamp).getTime()) / 1000;
-    nodeState = ageSec <= NODE_OFFLINE_SEC ? "online" : "offline";
+    nodeState = ageSec <= CLOUD_OFFLINE_SEC ? "online" : "offline";
   }
 
   if (nodeState === "waiting") {
     setTag("tag-node", "WAITING", "waiting");
     setTag("tag-wifi", "WAITING", "waiting");
-    if (statusSummary) statusSummary.textContent = "CLOUD WAITING";
+    if (statusSummary) statusSummary.textContent = cloudOnline ? "CLOUD WAITING" : "CLOUD OFFLINE";
     if (dialStateTag) dialStateTag.textContent = "NO DATA";
   } else if (nodeState === "online") {
     setTag("tag-node", "ONLINE", "online");
@@ -1025,68 +1087,98 @@ function renderCloudSnapshot() {
 
 async function startCloudListeners() {
   stopCloudListeners();
+  updateCloudBadges();
   const pollBadge = document.getElementById("poll-badge");
   const statusSummary = document.getElementById("status-summary-tag");
   if (pollBadge) pollBadge.textContent = "CLOUD INIT";
   if (statusSummary) statusSummary.textContent = "CONNECTING";
 
   try {
-    const [{ firebaseConfig }, appMod, fsMod] = await Promise.all([
-      import("/static/firebase-config.js"),
-      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
-      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js"),
-    ]);
+    const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } = await import("/static/supabase-config.js");
     if (!cloudMode) return;
 
-    const app = appMod.getApps().length
-      ? appMod.getApps()[0]
-      : appMod.initializeApp(firebaseConfig);
-    const db = fsMod.getFirestore(app);
-    cloudOnline = true;
-
-    const onErr = (err) => {
-      console.error("Firestore cloud listener error:", err);
+    if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || SUPABASE_PUBLISHABLE_KEY.includes("PASTE_")) {
       cloudOnline = false;
       renderCloudSnapshot();
-    };
+      return;
+    }
 
-    // Listen to latest/{device_id} snapshots in real time
-    const unsubLatest = fsMod.onSnapshot(
-      fsMod.collection(db, "latest"),
-      (snapshot) => {
-        cloudOnline = true;
-        const docs = snapshot.docs.map(normalizeFirestoreDoc);
-        docs.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-        cloudLatestReading = docs[0] || null;
-        renderCloudSnapshot();
-      },
-      onErr
+    const { createClient } = await import(
+      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm"
     );
+    if (!cloudMode) return;
 
-    // Listen to last 60 readings for trend chart & AI history
-    const unsubReadings = fsMod.onSnapshot(
-      fsMod.query(fsMod.collection(db, "readings"), fsMod.orderBy("timestamp", "desc"), fsMod.limit(60)),
-      (snapshot) => {
-        cloudReadings = snapshot.docs.map(normalizeFirestoreDoc);
+    cloudClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+    // Initial fetch of all devices in `latest`, then load readings/alerts for selected device
+    const latestRes = await cloudClient
+      .from("latest")
+      .select("*")
+      .order("ts", { ascending: false });
+
+    if (latestRes.error) {
+      cloudOnline = false;
+      renderCloudSnapshot();
+      return;
+    }
+
+    cloudLatestRows = (latestRes.data || []).map(normalizeSupabaseRow);
+    syncCloudDeviceDropdown();
+    cloudOnline = true;
+    await fetchCloudDeviceHistory(selectedCloudDevice);
+
+    // Realtime subscriptions on latest and alerts
+    cloudChannel = cloudClient
+      .channel("aran-cloud-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "latest" },
+        (payload) => {
+          if (!payload.new) return;
+          const next = normalizeSupabaseRow(payload.new);
+          const idx = cloudLatestRows.findIndex((r) => r.device_id === next.device_id);
+          if (idx >= 0) cloudLatestRows[idx] = next;
+          else cloudLatestRows.push(next);
+          syncCloudDeviceDropdown();
+
+          if (!selectedCloudDevice || next.device_id === selectedCloudDevice) {
+            cloudLatestReading = next;
+            cloudReadings = [
+              next,
+              ...cloudReadings.filter((r) => r.ts !== next.ts || r.device_id !== next.device_id),
+            ].slice(0, 50);
+          }
+          cloudOnline = true;
+          renderCloudSnapshot();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "alerts" },
+        (payload) => {
+          if (!payload.new) return;
+          const alertRow = normalizeSupabaseRow(payload.new);
+          if (selectedCloudDevice && alertRow.device_id !== selectedCloudDevice) return;
+          const idx = cloudAlerts.findIndex((a) => a.id === alertRow.id);
+          if (idx >= 0) {
+            cloudAlerts[idx] = alertRow;
+          } else {
+            cloudAlerts = [alertRow, ...cloudAlerts].slice(0, 25);
+          }
+          cloudOnline = true;
+          renderCloudSnapshot();
+        }
+      )
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          cloudOnline = true;
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          cloudOnline = false;
+        }
         renderCloudSnapshot();
-      },
-      onErr
-    );
-
-    // Listen to recent alerts
-    const unsubAlerts = fsMod.onSnapshot(
-      fsMod.query(fsMod.collection(db, "alerts"), fsMod.orderBy("timestamp", "desc"), fsMod.limit(25)),
-      (snapshot) => {
-        cloudAlerts = snapshot.docs.map(normalizeFirestoreDoc);
-        renderCloudSnapshot();
-      },
-      onErr
-    );
-
-    cloudUnsubs = [unsubLatest, unsubReadings, unsubAlerts];
-    renderCloudSnapshot();
+      });
   } catch (error) {
-    console.error("Could not start Firestore Cloud Mode:", error);
+    console.warn("Supabase Cloud Mode unavailable:", error);
     cloudOnline = false;
     renderCloudSnapshot();
   }
@@ -1328,6 +1420,15 @@ function setupControls() {
   };
   demoToggle?.addEventListener("change", (e) => setDemoState(e.target.checked));
   cloudToggle?.addEventListener("change", (e) => setCloudState(e.target.checked));
+  document.getElementById("cloud-device-select")?.addEventListener("change", async (e) => {
+    const chosen = e.target.value || null;
+    selectedCloudDevice = chosen;
+    if (chosen) localStorage.setItem(CLOUD_DEVICE_STORAGE_KEY, chosen);
+    else localStorage.removeItem(CLOUD_DEVICE_STORAGE_KEY);
+    cloudLatestReading =
+      cloudLatestRows.find((r) => r.device_id === chosen) || cloudLatestRows[0] || null;
+    await fetchCloudDeviceHistory(chosen);
+  });
   document.getElementById("sys-demo-btn")?.addEventListener("click", () => setDemoState(!demoMode));
   document.getElementById("sys-cloud-btn")?.addEventListener("click", () => setCloudState(!cloudMode));
 
