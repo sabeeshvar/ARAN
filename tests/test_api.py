@@ -154,11 +154,13 @@ def test_optional_esp32_telemetry_and_demo_and_system_info(client):
 
 
 def test_post_reading_succeeds_when_firebase_raises(client, monkeypatch):
+    from backend import config as app_config
     from backend import firebase_sync
 
     def fail(_payload):
         raise RuntimeError("Simulated Firebase outage")
 
+    monkeypatch.setattr(app_config, "FIREBASE_ENABLED", True)
     monkeypatch.setattr(firebase_sync, "push_latest", fail)
     monkeypatch.setattr(firebase_sync, "push_reading", fail)
     monkeypatch.setattr(firebase_sync, "push_alert", fail)
@@ -236,6 +238,81 @@ def test_danger_alerts_throttled_to_once_per_30s_per_device(client, monkeypatch)
     assert other_res.status_code == 201
     assert other_res.json()["alert_id"] is not None
     assert len(client.get("/api/alerts").json()) == 2
+
+
+def test_supabase_skipped_when_disabled(monkeypatch):
+    from backend import config as app_config
+    from backend import supabase_sync
+
+    supabase_sync.reset_sync_state()
+    monkeypatch.setattr(app_config, "SUPABASE_ENABLED", False)
+
+    assert supabase_sync.sync_reading({"id": 1, "device_id": "ESP32-01"}) is False
+    assert supabase_sync.upsert_latest({"id": 1, "device_id": "ESP32-01"}) is False
+    assert supabase_sync.insert_alert({"id": 1, "device_id": "ESP32-01", "risk_label": "DANGER"}) is False
+    assert supabase_sync.ack_alert(1) is False
+
+
+def test_post_reading_succeeds_when_supabase_raises(client, monkeypatch):
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import supabase_sync
+
+    supabase_sync.reset_sync_state()
+    failing_client = MagicMock()
+    failing_client.table.side_effect = RuntimeError("Supabase unreachable")
+
+    monkeypatch.setattr(app_config, "SUPABASE_ENABLED", True)
+    monkeypatch.setattr(supabase_sync, "_get_supabase_client", lambda: failing_client)
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.96))
+
+    res = client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-SB-ERR", "soil": 85, "rain": 90, "tilt": 16, "turb": 82},
+    )
+    assert res.status_code == 201
+    created = res.json()
+    assert created["alert_id"] is not None
+
+    ack_res = client.patch(f"/api/alerts/{created['alert_id']}/acknowledge")
+    assert ack_res.status_code == 200
+    assert ack_res.json()["acknowledged"] is True
+    supabase_sync.reset_sync_state()
+
+
+def test_supabase_throttles_and_single_alert_for_10_danger_readings(client, monkeypatch):
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import supabase_sync
+
+    supabase_sync.reset_sync_state()
+    fake_sb = MagicMock()
+    monkeypatch.setattr(app_config, "SUPABASE_ENABLED", True)
+    monkeypatch.setattr(app_config, "FIREBASE_ENABLED", False)
+    monkeypatch.setattr(supabase_sync, "_get_supabase_client", lambda: fake_sb)
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.99))
+
+    clock = [200.0]
+    monkeypatch.setattr(supabase_sync.time, "monotonic", lambda: clock[0])
+
+    for idx in range(10):
+        clock[0] = 200.0 + idx * 0.9  # 10 DANGER readings within 8.1 seconds (< 10 s)
+        res = client.post(
+            "/api/readings",
+            json={"device_id": "ESP32-SB-1", "soil": 88, "rain": 92, "tilt": 19, "turb": 84},
+        )
+        assert res.status_code == 201
+
+    # Only 1 alert created locally and only 1 insert into Supabase `alerts`
+    alerts = client.get("/api/alerts").json()
+    assert len(alerts) == 1
+
+    table_calls = [call.args[0] for call in fake_sb.table.call_args_list]
+    assert table_calls.count("latest") == 10
+    assert table_calls.count("readings") == 2  # t=200.0 and t=205.4 (5s throttle)
+    assert table_calls.count("alerts") == 1
+    supabase_sync.reset_sync_state()
+
 
 
 
