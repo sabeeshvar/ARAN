@@ -962,7 +962,10 @@ function chooseDefaultCloudDevice(rows) {
     return selectedCloudDevice;
   }
   const preferred = sorted.find(
-    (r) => String(r.device_id).startsWith("ARAN") || String(r.device_id).startsWith("ESP32-SIM")
+    (r) =>
+      String(r.device_id).startsWith("ARAN") ||
+      String(r.device_id).startsWith("ESP32-SIM") ||
+      String(r.device_id).startsWith("ESP32-NODE")
   );
   return preferred ? preferred.device_id : sorted[0]?.device_id || null;
 }
