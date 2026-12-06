@@ -33,11 +33,18 @@ DATABASE_URL = os.getenv(
 MODEL_PATH = Path(os.getenv("MODEL_PATH", str(PROJECT_ROOT / "ml" / "model.joblib")))
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 CORS_ORIGINS = _origins_from_env()
+DASHBOARD_URL = os.getenv("DASHBOARD_URL", "http://127.0.0.1:8000").strip()
+API_KEY = os.getenv("API_KEY", "").strip()
 
 # Supabase (default cloud mirror)
 SUPABASE_ENABLED = _bool_from_env("SUPABASE_ENABLED", default=False)
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+
+# Telegram alerts
+TELEGRAM_ENABLED = _bool_from_env("TELEGRAM_ENABLED", default=False)
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 # Firebase (optional legacy cloud mirror, disabled by default)
 FIREBASE_ENABLED = _bool_from_env("FIREBASE_ENABLED", default=False)

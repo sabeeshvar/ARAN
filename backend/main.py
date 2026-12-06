@@ -1,6 +1,7 @@
 """FastAPI application for the ARAN landslide monitoring dashboard."""
 
 import csv
+import hmac
 import io
 import logging
 import math
@@ -8,14 +9,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from backend import config, firebase_sync, supabase_sync
+from backend import config, firebase_sync, supabase_sync, telegram_notify
 from backend.config import CORS_ORIGINS, DATABASE_URL, LOG_LEVEL, MODEL_PATH, PROJECT_ROOT
 from backend.database import Base, engine, get_db
 from backend.ml import get_model_info, predict_probabilities, predict_risk
@@ -258,6 +259,14 @@ def create_reading(
         background_tasks.add_task(_run_cloud_task, firebase_sync.push_reading, reading_payload)
         if alert is not None:
             background_tasks.add_task(_run_cloud_task, firebase_sync.push_alert, _alert_dict(alert))
+    if alert is not None:
+        background_tasks.add_task(
+            _run_cloud_task, telegram_notify.notify_danger_alert, reading_payload, _alert_dict(alert)
+        )
+    elif risk_label == "NORMAL":
+        background_tasks.add_task(
+            _run_cloud_task, telegram_notify.notify_recovery_if_needed, reading_payload
+        )
     return response_model
 
 
@@ -332,6 +341,15 @@ def acknowledge_alert(
     if config.FIREBASE_ENABLED:
         background_tasks.add_task(_run_cloud_task, firebase_sync.push_alert, _alert_dict(alert))
     return alert
+
+
+@app.post("/api/telegram/test")
+def test_telegram_alert(x_api_key: str | None = Header(default=None, alias="X-API-Key")):
+    """Send a manual test Telegram alert (protected by X-API-Key)."""
+    if not config.API_KEY or not x_api_key or not hmac.compare_digest(x_api_key, config.API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    sent = telegram_notify.send_test_alert()
+    return {"status": "sent" if sent else "skipped"}
 
 
 @app.get("/api/demo")
