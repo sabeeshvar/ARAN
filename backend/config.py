@@ -33,5 +33,12 @@ DATABASE_URL = os.getenv(
 MODEL_PATH = Path(os.getenv("MODEL_PATH", str(PROJECT_ROOT / "ml" / "model.joblib")))
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 CORS_ORIGINS = _origins_from_env()
+
+# Supabase (default cloud mirror)
+SUPABASE_ENABLED = _bool_from_env("SUPABASE_ENABLED", default=False)
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+
+# Firebase (optional legacy cloud mirror, disabled by default)
 FIREBASE_ENABLED = _bool_from_env("FIREBASE_ENABLED", default=False)
 FIREBASE_KEY_PATH = _path_from_env("FIREBASE_KEY_PATH", "secrets/firebase-key.json")

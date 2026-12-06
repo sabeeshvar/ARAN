@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.orm import Session, joinedload
 
-from backend import firebase_sync
+from backend import config, firebase_sync, supabase_sync
 from backend.config import CORS_ORIGINS, DATABASE_URL, LOG_LEVEL, MODEL_PATH, PROJECT_ROOT
 from backend.database import Base, engine, get_db
 from backend.ml import get_model_info, predict_probabilities, predict_risk
@@ -161,12 +161,16 @@ def _should_create_alert(db: Session, device_id: str, now_ts: datetime) -> bool:
     return elapsed >= ALERT_COOLDOWN_SECONDS
 
 
-def _run_firebase_task(sync_fn, payload: dict) -> None:
-    """Execute a Firebase sync call in a background task and never crash on failure."""
+def _run_cloud_task(sync_fn, *args) -> None:
+    """Execute a cloud sync call in a background task and never crash on failure."""
     try:
-        sync_fn(payload)
-    except Exception:
-        logger.exception("Background Firebase sync failed in %s", getattr(sync_fn, "__name__", "sync"))
+        sync_fn(*args)
+    except Exception as exc:
+        logger.warning(
+            "Background cloud sync failed in %s (%s)",
+            getattr(sync_fn, "__name__", "sync"),
+            type(exc).__name__,
+        )
 
 
 def _alert_dict(alert: Alert) -> dict:
@@ -244,10 +248,16 @@ def create_reading(
     logger.info("Stored reading %s with risk %s", reading.id, risk_label)
     response_model = _reading_response(reading, alert.id if alert else None)
     reading_payload = response_model.model_dump()
-    background_tasks.add_task(_run_firebase_task, firebase_sync.push_latest, reading_payload)
-    background_tasks.add_task(_run_firebase_task, firebase_sync.push_reading, reading_payload)
-    if alert is not None:
-        background_tasks.add_task(_run_firebase_task, firebase_sync.push_alert, _alert_dict(alert))
+    if config.SUPABASE_ENABLED:
+        background_tasks.add_task(_run_cloud_task, supabase_sync.upsert_latest, reading_payload)
+        background_tasks.add_task(_run_cloud_task, supabase_sync.sync_reading, reading_payload)
+        if alert is not None:
+            background_tasks.add_task(_run_cloud_task, supabase_sync.insert_alert, _alert_dict(alert))
+    if config.FIREBASE_ENABLED:
+        background_tasks.add_task(_run_cloud_task, firebase_sync.push_latest, reading_payload)
+        background_tasks.add_task(_run_cloud_task, firebase_sync.push_reading, reading_payload)
+        if alert is not None:
+            background_tasks.add_task(_run_cloud_task, firebase_sync.push_alert, _alert_dict(alert))
     return response_model
 
 
@@ -317,7 +327,10 @@ def acknowledge_alert(
     alert.acknowledged = True
     db.commit()
     db.refresh(alert)
-    background_tasks.add_task(_run_firebase_task, firebase_sync.push_alert, _alert_dict(alert))
+    if config.SUPABASE_ENABLED:
+        background_tasks.add_task(_run_cloud_task, supabase_sync.ack_alert, alert.id)
+    if config.FIREBASE_ENABLED:
+        background_tasks.add_task(_run_cloud_task, firebase_sync.push_alert, _alert_dict(alert))
     return alert
 
 
