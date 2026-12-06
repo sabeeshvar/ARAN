@@ -314,5 +314,118 @@ def test_supabase_throttles_and_single_alert_for_10_danger_readings(client, monk
     supabase_sync.reset_sync_state()
 
 
+def test_telegram_skipped_when_disabled(monkeypatch):
+    from backend import config as app_config
+    from backend import telegram_notify
+
+    called = []
+    monkeypatch.setattr(telegram_notify.httpx, "post", lambda *a, **kw: called.append(1))
+    monkeypatch.setattr(app_config, "TELEGRAM_ENABLED", False)
+
+    assert telegram_notify.send_message("hello") is False
+    assert telegram_notify.notify_danger_alert({"device_id": "ESP32-01"}, {"risk_label": "DANGER"}) is False
+    assert telegram_notify.notify_recovery_if_needed({"device_id": "ESP32-01"}) is False
+    assert called == []
+
+
+def test_telegram_one_message_for_10_danger_and_recovery(client, monkeypatch):
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import telegram_notify
+
+    sent_payloads = []
+
+    def fake_post(url, json=None, timeout=None):
+        sent_payloads.append({"url": url, "json": json, "timeout": timeout})
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        return resp
+
+    monkeypatch.setattr(app_config, "TELEGRAM_ENABLED", True)
+    monkeypatch.setattr(app_config, "TELEGRAM_BOT_TOKEN", "mock-tg-token")
+    monkeypatch.setattr(app_config, "TELEGRAM_CHAT_ID", "123456")
+    monkeypatch.setattr(telegram_notify.httpx, "post", fake_post)
+
+    # 10 DANGER readings -> 1 alert -> 1 Telegram DANGER message
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.97))
+    for _ in range(10):
+        res = client.post(
+            "/api/readings",
+            json={"device_id": "ESP32-TG-1", "soil": 88, "rain": 92, "tilt": 19, "turb": 84},
+        )
+        assert res.status_code == 201
+
+    assert len(sent_payloads) == 1
+    danger_text = sent_payloads[0]["json"]["text"]
+    assert "DANGER" in danger_text
+    assert "ESP32-TG-1" in danger_text
+    assert "97.0%" in danger_text
+    assert sent_payloads[0]["timeout"] == 3.0
+
+    # Recovery to NORMAL -> 1 recovery message, second NORMAL does not repeat
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("NORMAL", 0.99))
+    assert client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-TG-1", "soil": 30, "rain": 10, "tilt": 0.4, "turb": 12},
+    ).status_code == 201
+    assert client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-TG-1", "soil": 30, "rain": 10, "tilt": 0.4, "turb": 12},
+    ).status_code == 201
+
+    assert len(sent_payloads) == 2
+    assert "back to NORMAL" in sent_payloads[1]["json"]["text"]
+
+
+def test_telegram_failure_does_not_break_api(client, monkeypatch):
+    from backend import config as app_config
+    from backend import telegram_notify
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("Telegram unreachable")
+
+    monkeypatch.setattr(app_config, "TELEGRAM_ENABLED", True)
+    monkeypatch.setattr(app_config, "TELEGRAM_BOT_TOKEN", "mock-tg-token")
+    monkeypatch.setattr(app_config, "TELEGRAM_CHAT_ID", "123456")
+    monkeypatch.setattr(telegram_notify.httpx, "post", boom)
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.98))
+
+    res = client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-TG-ERR", "soil": 90, "rain": 95, "tilt": 20, "turb": 85},
+    )
+    assert res.status_code == 201
+    assert res.json()["alert_id"] is not None
+
+
+def test_telegram_test_endpoint_requires_api_key(client, monkeypatch):
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import telegram_notify
+
+    called = []
+
+    def fake_post(url, json=None, timeout=None):
+        called.append(json["text"])
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        return resp
+
+    monkeypatch.setattr(app_config, "API_KEY", "test-secret-api-key")
+    monkeypatch.setattr(app_config, "TELEGRAM_ENABLED", True)
+    monkeypatch.setattr(app_config, "TELEGRAM_BOT_TOKEN", "mock-tg-token")
+    monkeypatch.setattr(app_config, "TELEGRAM_CHAT_ID", "123456")
+    monkeypatch.setattr(telegram_notify.httpx, "post", fake_post)
+
+    assert client.post("/api/telegram/test").status_code == 401
+    assert client.post("/api/telegram/test", headers={"X-API-Key": "wrong"}).status_code == 401
+
+    ok = client.post("/api/telegram/test", headers={"X-API-Key": "test-secret-api-key"})
+    assert ok.status_code == 200
+    assert ok.json()["status"] == "sent"
+    assert len(called) == 1
+
+
+
 
 
