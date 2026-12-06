@@ -4,6 +4,15 @@ ARAN is an IoT-based landslide monitoring and wireless alert system that collect
 
 > **Important (Synthetic ML Data):** `ml/train.py` generates a synthetic starter dataset (`ml/data.csv`) from illustrative rules and added label noise. The included Random Forest model (`ml/model.joblib`) is trained on this synthetic dataset and is not field evidence. Replace `ml/data.csv` with labeled readings from your experiment, retrain, and validate before any real-world deployment.
 
+## Project Documentation (`docs/`)
+
+- [System Architecture & Data Flow](docs/ARCHITECTURE.md) — Mermaid diagram, end-to-end flow, and API list
+- [ML Report](docs/ML_REPORT.md) — Features, synthetic dataset disclosure, confusion matrix, and real-data retraining guide
+- [Sensor Calibration Guide](docs/CALIBRATION.md) — Soil, rain, turbidity, MPU6050 baseline, and serial `cal` instructions
+- [5-Minute Demo Script](docs/DEMO_SCRIPT.md) — Review-room demo sequence plus AP Mode and Demo Mode fallbacks
+- [Mentor & Viva Q&A](docs/MENTOR_QA.md) — 25 likely review questions with concise answers
+- [Bill of Materials (BOM)](docs/BOM.md) — Hardware components and approximate INR pricing
+
 ## Tech Stack
 
 - **Backend:** Python 3.10+, FastAPI, Uvicorn, Pydantic, SQLAlchemy
@@ -36,6 +45,7 @@ ARAN/
 │   └── firebase-config.js # Legacy Firebase web config
 ├── scripts/
 │   └── export_to_supabase.py # Idempotent SQLite-to-Supabase backfill script
+├── docs/                  # Architecture, ML report, calibration, demo, viva Q&A, BOM
 ├── ml/
 │   ├── __init__.py
 │   ├── data.csv           # Synthetic starter dataset
