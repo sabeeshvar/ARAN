@@ -418,12 +418,39 @@ def test_telegram_test_endpoint_requires_api_key(client, monkeypatch):
     monkeypatch.setattr(telegram_notify.httpx, "post", fake_post)
 
     assert client.post("/api/telegram/test").status_code == 401
+    assert client.post("/api/telegram/test", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 401
     assert client.post("/api/telegram/test", headers={"X-API-Key": "wrong"}).status_code == 401
 
     ok = client.post("/api/telegram/test", headers={"X-API-Key": "test-secret-api-key"})
     assert ok.status_code == 200
     assert ok.json()["status"] == "sent"
     assert len(called) == 1
+
+    # Localhost (127.0.0.1 and ::1) allowed without X-API-Key
+    with TestClient(main.app, client=("127.0.0.1", 50000)) as local_v4:
+        res_v4 = local_v4.post("/api/telegram/test")
+        assert res_v4.status_code == 200
+        assert res_v4.json()["status"] == "sent"
+    with TestClient(main.app, client=("::1", 50000)) as local_v6:
+        res_v6 = local_v6.post("/api/telegram/test")
+        assert res_v6.status_code == 200
+        assert res_v6.json()["status"] == "sent"
+    assert len(called) == 3
+
+
+def test_post_readings_enforces_api_key_when_configured(client, monkeypatch):
+    from backend import config as app_config
+
+    monkeypatch.setattr(app_config, "API_KEY", "node-secret-key")
+    payload = {"device_id": "ESP32-AUTH", "soil": 35, "rain": 10, "tilt": 0.5, "turb": 15}
+
+    assert client.post("/api/readings", json=payload).status_code == 401
+    assert client.post("/api/readings", json=payload, headers={"X-API-Key": "wrong"}).status_code == 401
+
+    ok = client.post("/api/readings", json=payload, headers={"X-API-Key": "node-secret-key"})
+    assert ok.status_code == 201
+    assert ok.json()["device_id"] == "ESP32-AUTH"
+
 
 
 
