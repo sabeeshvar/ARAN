@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -189,13 +189,22 @@ def _alert_dict(alert: Alert) -> dict:
     }
 
 
+def _require_api_key_if_configured(x_api_key: str | None) -> None:
+    """Enforce X-API-Key when API_KEY is configured on the server."""
+    if config.API_KEY:
+        if not x_api_key or not hmac.compare_digest(x_api_key, config.API_KEY):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+
+
 @app.post("/api/readings", response_model=ReadingResponse, status_code=201)
 def create_reading(
     payload: ReadingCreate,
     background_tasks: BackgroundTasks,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: Session = Depends(get_db),
 ):
     """Store one validated device sample and its model prediction."""
+    _require_api_key_if_configured(x_api_key)
     risk_label, confidence = predict_risk(
         payload.soil, payload.rain, payload.tilt, payload.turb
     )
@@ -344,10 +353,16 @@ def acknowledge_alert(
 
 
 @app.post("/api/telegram/test")
-def test_telegram_alert(x_api_key: str | None = Header(default=None, alias="X-API-Key")):
-    """Send a manual test Telegram alert (protected by X-API-Key)."""
-    if not config.API_KEY or not x_api_key or not hmac.compare_digest(x_api_key, config.API_KEY):
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+def test_telegram_alert(
+    request: Request,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+):
+    """Send a manual test Telegram alert (open to localhost; X-API-Key required otherwise)."""
+    client_host = request.client.host if request.client else ""
+    is_localhost = client_host in {"127.0.0.1", "::1"}
+    if not is_localhost:
+        if not config.API_KEY or not x_api_key or not hmac.compare_digest(x_api_key, config.API_KEY):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
     sent = telegram_notify.send_test_alert()
     return {"status": "sent" if sent else "skipped"}
 

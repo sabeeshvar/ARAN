@@ -1520,29 +1520,24 @@ function setupControls() {
   }
   document.getElementById("btn-send-test-alert")?.addEventListener("click", async () => {
     const apiKey = apiKeyInput ? apiKeyInput.value.trim() : "";
-    if (!apiKey) {
-      if (testStatusEl) {
-        testStatusEl.textContent = "ENTER X-API-KEY";
-        testStatusEl.classList.remove("hidden");
-      }
-      apiKeyInput?.focus();
-      return;
-    }
     if (testStatusEl) {
       testStatusEl.textContent = "SENDING…";
       testStatusEl.classList.remove("hidden");
     }
     try {
+      const headers = apiKey ? { "X-API-Key": apiKey } : {};
       const res = await fetchJSON(`${API}/telegram/test`, {
         method: "POST",
-        headers: { "X-API-Key": apiKey },
+        headers,
       });
       if (testStatusEl) {
         testStatusEl.textContent = res.status === "sent" ? "SENT TO TELEGRAM" : "SKIPPED / DISABLED";
       }
     } catch (error) {
       if (testStatusEl) {
-        testStatusEl.textContent = String(error.message).includes("401") ? "INVALID API KEY" : "SEND FAILED";
+        const isUnauth = String(error.message).includes("401");
+        testStatusEl.textContent = isUnauth ? "ENTER X-API-KEY" : "SEND FAILED";
+        if (isUnauth) apiKeyInput?.focus();
       }
     }
   });
