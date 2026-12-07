@@ -9,8 +9,11 @@
  *   - Input: Mute Toggle Push-Button (GPIO 13, INPUT_PULLUP)
  *
  * Serial Commands (115200 baud):
- *   - cal    : Print raw ADC readings (soil, rain, turbidity) every 500 ms for 30 s
- *   - rebase : Re-capture current MPU6050 orientation as the 0-degree tilt baseline
+ *   - cal       : Print raw ADC readings (soil, rain, turbidity) every 500 ms for 30 s
+ *   - rebase    : Re-capture current MPU6050 orientation as the 0-degree tilt baseline
+ *   - wifireset : Erase saved Wi-Fi credentials from NVS and re-open setup portal
+ *   - portal    : Open the ARAN-Setup captive Wi-Fi portal manually
+ *   - ap        : Switch to the offline ARAN AP dashboard
  */
 
 #include <Arduino.h>
@@ -18,6 +21,8 @@
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <WebServer.h>
+#include <DNSServer.h>
+#include <Preferences.h>
 #include <HTTPClient.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -101,11 +106,15 @@ constexpr uint32_t POST_INTERVAL_MS  = 2000;
 constexpr uint32_t HTTP_TIMEOUT_MS   = 2000;
 constexpr uint32_t SAMPLE_MS         = 250;
 constexpr uint32_t OLED_REFRESH_MS   = 300;
-constexpr uint32_t CAL_DURATION_MS   = 30000;
-constexpr uint32_t CAL_PRINT_MS      = 500;
+constexpr uint32_t CAL_DURATION_MS        = 30000;
+constexpr uint32_t CAL_PRINT_MS           = 500;
+constexpr uint32_t BOOT_RESET_HOLD_MS     = 5000;
+constexpr uint32_t PORTAL_IDLE_TIMEOUT_MS = 300000; // 5 min idle -> ARAN AP fallback
 
-constexpr const char* AP_SSID     = "ARAN";
-constexpr const char* AP_PASS     = "aran1234";
+constexpr const char* AP_SSID       = "ARAN";
+constexpr const char* SETUP_AP_SSID = "ARAN-Setup";
+constexpr const char* AP_PASS       = "aran1234";
+constexpr const char* NVS_NAMESPACE = "aran-cfg";
 
 enum RiskLevel : uint8_t {
   RISK_SAFE = 0,
@@ -118,14 +127,29 @@ enum RiskLevel : uint8_t {
 // -----------------------------------------------------------------------------
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
 WebServer apServer(80);
+DNSServer dnsServer;
+Preferences preferences;
 WiFiMulti wifiMulti;
 uint8_t   registeredApCount = 0;
 
 bool oledReady     = false;
 bool mpuReady      = false;
 bool apMode        = false;
+bool portalMode    = false;
 bool serverOnline  = false;
 int  lastHttpCode  = 0;
+
+String   savedSsid;
+String   savedPass;
+String   activeServerUrl = String(SERVER_URL);
+String   portalStatusMsg;
+String   scannedNetworkOptions;
+uint32_t portalLastActivityMs = 0;
+
+void startSetupPortal();
+void startApFallback();
+void configureWifiMulti();
+bool tryConnectWifi(uint32_t maxWaitMs);
 
 // MPU6050 baseline unit vector
 float baseAx = 0.0f, baseAy = 0.0f, baseAz = 1.0f;
@@ -339,6 +363,20 @@ void updateLedsAndBuzzer() {
   }
 }
 
+void showOledBanner(const char* title, const char* subtitle) {
+  if (!oledReady) return;
+  display.clearDisplay();
+  display.setTextWrap(false);
+  display.setTextColor(SSD1306_WHITE);
+  display.setTextSize(2);
+  display.setCursor(0, 12);
+  display.println(title);
+  display.setTextSize(1);
+  display.setCursor(0, 38);
+  display.println(subtitle);
+  display.display();
+}
+
 void updateOled() {
   if (!oledReady) return;
   display.clearDisplay();
@@ -363,13 +401,20 @@ void updateOled() {
   display.setCursor(0, 20);
   display.printf("TILT:%4.1fd TURB:%3.0f%%", tiltDeg, turbPct);
 
-  if (apMode) {
+  if (portalMode) {
+    display.setCursor(0, 32);
+    display.print(F("PORTAL:ARAN-Setup"));
+    display.setCursor(0, 43);
+    display.print(F("IP:192.168.4.1"));
+    display.setCursor(0, 54);
+    display.print(F("PASS:aran1234 SRV:--"));
+  } else if (apMode) {
     display.setCursor(0, 32);
     display.print(F("SSID:ARAN (AP MODE)"));
     display.setCursor(0, 43);
     display.print(F("IP:192.168.4.1"));
     display.setCursor(0, 54);
-    display.print(F("RSSI:--   SRV:OFFLINE"));
+    display.print(F("RSSI:--   SRV:FAIL"));
   } else if (WiFi.status() == WL_CONNECTED) {
     String ssid = WiFi.SSID();
     if (ssid.length() > 16) {
@@ -398,6 +443,64 @@ void updateOled() {
   display.display();
 }
 
+String normalizeServerUrl(String url) {
+  url.trim();
+  while (url.length() > 1 && url.endsWith("/")) {
+    url.remove(url.length() - 1);
+  }
+  return url;
+}
+
+void loadSavedConfig() {
+  savedSsid = "";
+  savedPass = "";
+  String savedUrl = "";
+
+  if (preferences.begin(NVS_NAMESPACE, true)) {
+    savedSsid = preferences.getString("wifi_ssid", "");
+    savedPass = preferences.getString("wifi_pass", "");
+    savedUrl = preferences.getString("server_url", "");
+    preferences.end();
+  }
+
+  savedUrl = normalizeServerUrl(savedUrl);
+  if (savedUrl.length() > 0) {
+    activeServerUrl = savedUrl;
+  } else {
+    activeServerUrl = normalizeServerUrl(String(SERVER_URL));
+  }
+}
+
+void saveConfigToNvs(const String& ssid, const String& pass, const String& serverUrl) {
+  preferences.begin(NVS_NAMESPACE, false);
+  if (ssid.length() > 0) {
+    preferences.putString("wifi_ssid", ssid);
+    preferences.putString("wifi_pass", pass);
+    savedSsid = ssid;
+    savedPass = pass;
+  }
+  String cleanUrl = normalizeServerUrl(serverUrl);
+  if (cleanUrl.length() > 0) {
+    preferences.putString("server_url", cleanUrl);
+    activeServerUrl = cleanUrl;
+  } else {
+    preferences.remove("server_url");
+    activeServerUrl = normalizeServerUrl(String(SERVER_URL));
+  }
+  preferences.end();
+  Serial.println(F("[NVS] Configuration saved."));
+}
+
+void clearSavedWifiCredentials() {
+  preferences.begin(NVS_NAMESPACE, false);
+  preferences.remove("wifi_ssid");
+  preferences.remove("wifi_pass");
+  preferences.end();
+  savedSsid = "";
+  savedPass = "";
+  Serial.println(F("[NVS] Saved Wi-Fi credentials erased."));
+}
+
 void addKnownNetworkIfNonEmpty(const char* ssid, const char* password) {
   if (ssid != nullptr && strlen(ssid) > 0) {
     wifiMulti.addAP(ssid, (password != nullptr) ? password : "");
@@ -408,6 +511,9 @@ void addKnownNetworkIfNonEmpty(const char* ssid, const char* password) {
 void configureWifiMulti() {
   wifiMulti.APlistClean();
   registeredApCount = 0;
+  if (savedSsid.length() > 0) {
+    addKnownNetworkIfNonEmpty(savedSsid.c_str(), savedPass.c_str());
+  }
   addKnownNetworkIfNonEmpty(WIFI1_SSID, WIFI1_PASSWORD);
   addKnownNetworkIfNonEmpty(WIFI2_SSID, WIFI2_PASSWORD);
   addKnownNetworkIfNonEmpty(WIFI3_SSID, WIFI3_PASSWORD);
@@ -425,6 +531,11 @@ bool tryConnectWifi(uint32_t maxWaitMs) {
   uint32_t startMs = millis();
   while ((millis() - startMs) < maxWaitMs) {
     handleMuteButton();
+    if ((millis() - lastSampleMs) >= SAMPLE_MS) {
+      lastSampleMs = millis();
+      sampleSensorsAndEvaluate();
+    }
+    updateLedsAndBuzzer();
     if (wifiMulti.run(2500) == WL_CONNECTED) {
       Serial.println();
       Serial.print(F("[WiFi] Connected to "));
@@ -442,7 +553,7 @@ bool tryConnectWifi(uint32_t maxWaitMs) {
 }
 
 void postReadingToServer() {
-  if (apMode || WiFi.status() != WL_CONNECTED) {
+  if (apMode || portalMode || WiFi.status() != WL_CONNECTED) {
     serverOnline = false;
     return;
   }
@@ -470,9 +581,10 @@ void postReadingToServer() {
       static_cast<unsigned long>(uptimeS));
 
   HTTPClient http;
-  String endpoint = String(SERVER_URL) + "/api/readings";
-  http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  http.setTimeout(HTTP_TIMEOUT_MS);
+  String endpoint = activeServerUrl + "/api/readings";
+  uint32_t timeoutMs = activeServerUrl.startsWith("https://") ? 4000 : HTTP_TIMEOUT_MS;
+  http.setConnectTimeout(timeoutMs);
+  http.setTimeout(timeoutMs);
 
   if (!http.begin(endpoint)) {
     serverOnline = false;
@@ -490,7 +602,53 @@ void postReadingToServer() {
   }
 }
 
+String htmlEscape(const String& raw) {
+  String out;
+  out.reserve(raw.length() + 8);
+  for (size_t i = 0; i < raw.length(); ++i) {
+    char c = raw[i];
+    if (c == '&') out += F("&amp;");
+    else if (c == '<') out += F("&lt;");
+    else if (c == '>') out += F("&gt;");
+    else if (c == '"') out += F("&quot;");
+    else if (c == '\'') out += F("&#39;");
+    else out += c;
+  }
+  return out;
+}
+
+void refreshWifiScan() {
+  int count = WiFi.scanNetworks(false, false);
+  scannedNetworkOptions = "";
+  if (count > 0) {
+    for (int i = 0; i < count; ++i) {
+      String ssid = WiFi.SSID(i);
+      if (ssid.length() == 0) continue;
+      String escaped = htmlEscape(ssid);
+      String selectedAttr = (savedSsid.length() > 0 && ssid == savedSsid) ? F(" selected") : F("");
+      scannedNetworkOptions += "<option value='" + escaped + "'" + selectedAttr + ">";
+      scannedNetworkOptions += escaped + " (" + String(WiFi.RSSI(i)) + " dBm";
+      if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN) {
+        scannedNetworkOptions += ", locked";
+      }
+      scannedNetworkOptions += ")</option>";
+    }
+  }
+  WiFi.scanDelete();
+}
+
+void stopPortalOrAp() {
+  dnsServer.stop();
+  apServer.stop();
+  WiFi.softAPdisconnect(true);
+  portalMode = false;
+  apMode = false;
+}
+
 void handleApRoot() {
+  if (portalMode) {
+    portalLastActivityMs = millis();
+  }
   String html = F(
       "<!doctype html><html><head><meta charset='utf-8'>"
       "<meta http-equiv='refresh' content='2'>"
@@ -500,6 +658,7 @@ void handleApRoot() {
       ".card{max-width:420px;margin:auto;padding:16px;border-radius:10px;background:#262b2f;border:1px solid #4e565e;}"
       ".risk{font-size:22px;font-weight:bold;margin:8px 0;}"
       ".row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #383e44;}"
+      ".btn{margin-top:12px;width:100%;padding:10px;background:#3a6b8c;color:#fff;border:0;border-radius:6px;font-family:monospace;cursor:pointer;}"
       "</style></head><body><div class='card'>"
       "<h2>ARAN ESP32 (AP MODE)</h2>");
   html += "<div class='risk'>STATUS: " + String(riskLabelText(currentRisk)) + " (" + String(activeRules) + "/4)</div>";
@@ -509,16 +668,150 @@ void handleApRoot() {
   html += "<div class='row'><span>Turbidity</span><strong>" + String(turbPct, 1) + " %</strong></div>";
   html += "<div class='row'><span>Buzzer</span><strong>" + String(buzzerMuted ? "MUTED" : "ACTIVE") + "</strong></div>";
   html += "<div class='row'><span>Uptime</span><strong>" + String(millis() / 1000UL) + " s</strong></div>";
+  html += "<form method='POST' action='/setup'><button class='btn' type='submit'>Open Wi-Fi Setup Portal</button></form>";
   html += F("</div></body></html>");
   apServer.send(200, "text/html", html);
 }
 
+void handlePortalRoot() {
+  portalLastActivityMs = millis();
+  String html = F(
+      "<!doctype html><html><head><meta charset='utf-8'>"
+      "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+      "<title>ARAN Wi-Fi Setup</title>"
+      "<style>body{font-family:sans-serif;background:#16191c;color:#f3ecde;margin:0;padding:18px;}"
+      ".card{max-width:440px;margin:auto;background:#23282d;border:1px solid #444d56;border-radius:10px;padding:18px;}"
+      "h2{margin:0 0 6px;}label{display:block;font-size:13px;margin:12px 0 4px;color:#c9d1d9;}"
+      "input,select{width:100%;box-sizing:border-box;padding:9px;border-radius:6px;border:1px solid #444d56;background:#14171a;color:#f3ecde;}"
+      ".btn{margin-top:14px;width:100%;padding:10px;border:0;border-radius:6px;background:#2f855a;color:#fff;font-weight:bold;cursor:pointer;}"
+      ".btn-sec{background:#3a444d;margin-top:8px;font-weight:normal;}"
+      ".msg{padding:8px 10px;border-radius:6px;background:#3a2b1c;border:1px solid #8a5a2b;margin-bottom:10px;font-size:13px;}"
+      ".note{font-size:12px;color:#9da7b1;margin-top:8px;}"
+      "a{color:#7cc4ff;}"
+      "</style></head><body><div class='card'>"
+      "<h2>ARAN Wi-Fi Setup</h2>"
+      "<p class='note'>Select a 2.4 GHz network or type an SSID, then save to NVS.</p>");
+  if (portalStatusMsg.length() > 0) {
+    html += "<div class='msg'>" + htmlEscape(portalStatusMsg) + "</div>";
+  }
+  html += F("<form method='POST' action='/save'>");
+  html += F("<label for='ssid_select'>Nearby Wi-Fi Networks (<a href='/scan'>Rescan</a>)</label>");
+  html += F("<select id='ssid_select' name='ssid_select'><option value=''>-- Choose scanned network --</option>");
+  html += scannedNetworkOptions;
+  html += F("</select>");
+  html += F("<label for='ssid_manual'>Or Enter SSID Manually (optional)</label>");
+  html += "<input id='ssid_manual' name='ssid_manual' type='text' value='" + htmlEscape(savedSsid) + "' placeholder='Leave blank to use dropdown'>";
+  html += F("<label for='password'>Wi-Fi Password</label>");
+  html += F("<input id='password' name='password' type='password' placeholder='Leave blank for open network'>");
+  html += F("<label for='server_url'>Backend Server URL (HTTP or HTTPS)</label>");
+  html += "<input id='server_url' name='server_url' type='text' value='" + htmlEscape(activeServerUrl) + "' placeholder='http://192.168.1.100:8000'>";
+  html += F("<button class='btn' type='submit'>Save &amp; Connect</button></form>");
+  html += F("<form method='POST' action='/offline'><button class='btn btn-sec' type='submit'>Use Offline Sensor Dashboard (AP: ARAN)</button></form>");
+  html += F("<p class='note'><a href='/dashboard'>View live sensor readings now</a></p>");
+  html += F("</div></body></html>");
+  apServer.send(200, "text/html", html);
+}
+
+void handlePortalRedirect() {
+  portalLastActivityMs = millis();
+  apServer.sendHeader("Location", "http://192.168.4.1/", true);
+  apServer.send(302, "text/plain", "Redirecting to ARAN Wi-Fi Setup");
+}
+
+void handlePortalScan() {
+  portalLastActivityMs = millis();
+  refreshWifiScan();
+  portalStatusMsg = "Wi-Fi scan refreshed.";
+  apServer.sendHeader("Location", "/", true);
+  apServer.send(302, "text/plain", "");
+}
+
+void handlePortalSave() {
+  portalLastActivityMs = millis();
+  String manualSsid = apServer.arg("ssid_manual");
+  manualSsid.trim();
+  String selectedSsid = apServer.arg("ssid_select");
+  selectedSsid.trim();
+  String chosenSsid = manualSsid.length() > 0 ? manualSsid : selectedSsid;
+  String newPass = apServer.arg("password");
+  String newUrl = apServer.arg("server_url");
+
+  if (chosenSsid.length() == 0 && savedSsid.length() == 0 && registeredApCount == 0) {
+    portalStatusMsg = "Select or enter a Wi-Fi SSID before saving.";
+    handlePortalRoot();
+    return;
+  }
+
+  saveConfigToNvs(chosenSsid, newPass, newUrl);
+
+  String html = F(
+      "<!doctype html><html><head><meta charset='utf-8'>"
+      "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+      "<title>Connecting...</title>"
+      "<style>body{font-family:sans-serif;background:#16191c;color:#f3ecde;padding:24px;}"
+      ".card{max-width:420px;margin:auto;background:#23282d;padding:18px;border-radius:10px;border:1px solid #444d56;}"
+      "</style></head><body><div class='card'><h3>Settings Saved</h3><p>Connecting to ");
+  html += htmlEscape(chosenSsid.length() > 0 ? chosenSsid : String("known Wi-Fi"));
+  html += F("...</p><p>Server: ");
+  html += htmlEscape(activeServerUrl);
+  html += F("</p><p>Check the OLED display for connection status.</p></div></body></html>");
+  apServer.send(200, "text/html", html);
+
+  uint32_t waitStart = millis();
+  while ((millis() - waitStart) < 400) {
+    apServer.handleClient();
+    delay(10);
+  }
+
+  stopPortalOrAp();
+  configureWifiMulti();
+  if (!tryConnectWifi(WIFI_BOOT_WAIT_MS)) {
+    portalStatusMsg = "Could not connect. Check password and 2.4 GHz Wi-Fi.";
+    startSetupPortal();
+  } else {
+    portalStatusMsg = "";
+  }
+}
+
+void startSetupPortal() {
+  stopPortalOrAp();
+  WiFi.mode(WIFI_AP_STA);
+  refreshWifiScan();
+  WiFi.softAP(SETUP_AP_SSID, AP_PASS);
+  dnsServer.start(53, "*", WiFi.softAPIP());
+
+  apServer.on("/", HTTP_GET, handlePortalRoot);
+  apServer.on("/scan", HTTP_GET, handlePortalScan);
+  apServer.on("/save", HTTP_POST, handlePortalSave);
+  apServer.on("/offline", HTTP_POST, []() { startApFallback(); });
+  apServer.on("/dashboard", HTTP_GET, handleApRoot);
+  apServer.on("/generate_204", HTTP_GET, handlePortalRedirect);
+  apServer.on("/hotspot-detect.html", HTTP_GET, handlePortalRedirect);
+  apServer.on("/fwlink", HTTP_GET, handlePortalRedirect);
+  apServer.on("/connecttest.txt", HTTP_GET, handlePortalRedirect);
+  apServer.on("/ncsi.txt", HTTP_GET, handlePortalRedirect);
+  apServer.onNotFound(handlePortalRedirect);
+  apServer.begin();
+
+  portalMode = true;
+  apMode = false;
+  portalLastActivityMs = millis();
+  Serial.print(F("[Portal] Captive portal active. SSID=ARAN-Setup IP="));
+  Serial.println(WiFi.softAPIP());
+}
+
 void startApFallback() {
+  stopPortalOrAp();
   apMode = true;
-  WiFi.disconnect(true);
+  portalMode = false;
   WiFi.mode(WIFI_AP);
   WiFi.softAP(AP_SSID, AP_PASS);
   apServer.on("/", HTTP_GET, handleApRoot);
+  apServer.on("/setup", HTTP_POST, []() {
+    portalStatusMsg = "";
+    startSetupPortal();
+  });
+  apServer.onNotFound(handleApRoot);
   apServer.begin();
   Serial.print(F("[WiFi] Fallback AP active. SSID=ARAN IP="));
   Serial.println(WiFi.softAPIP());
@@ -538,8 +831,24 @@ void handleSerialCommands() {
         Serial.println(F("[CAL] Printing raw ADC for 30 s..."));
       } else if (serialLine == "rebase") {
         storeTiltBaseline();
+      } else if (serialLine == "wifireset") {
+        clearSavedWifiCredentials();
+        showOledBanner("WIFI RESET", "Saved Wi-Fi cleared");
+        delay(1500);
+        stopPortalOrAp();
+        WiFi.disconnect(false);
+        configureWifiMulti();
+        if (!tryConnectWifi(WIFI_BOOT_WAIT_MS)) {
+          portalStatusMsg = "Wi-Fi credentials reset.";
+          startSetupPortal();
+        }
+      } else if (serialLine == "portal") {
+        portalStatusMsg = "";
+        startSetupPortal();
+      } else if (serialLine == "ap") {
+        startApFallback();
       } else if (serialLine.length() > 0) {
-        Serial.println(F("[CMD] Unknown command. Use 'cal' or 'rebase'."));
+        Serial.println(F("[CMD] Unknown. Use: cal, rebase, wifireset, portal, ap"));
       }
       serialLine = "";
     } else if (serialLine.length() < 64) {
@@ -556,6 +865,36 @@ void handleSerialCommands() {
       lastCalPrintMs = now;
       Serial.printf("RAW ADC -> Soil: %d | Rain: %d | Turb: %d\n", rawSoil, rawRain, rawTurb);
     }
+  }
+}
+
+void checkBootWifiResetButton() {
+  if (digitalRead(PIN_BUTTON) != LOW) {
+    return;
+  }
+  uint32_t holdStart = millis();
+  uint32_t lastDraw = 0;
+  while (digitalRead(PIN_BUTTON) == LOW) {
+    uint32_t elapsed = millis() - holdStart;
+    if (elapsed >= BOOT_RESET_HOLD_MS) {
+      clearSavedWifiCredentials();
+      showOledBanner("WIFI RESET", "Saved Wi-Fi cleared");
+      delay(1500);
+      while (digitalRead(PIN_BUTTON) == LOW) {
+        delay(10);
+      }
+      lastBtnReading = HIGH;
+      stableBtnState = HIGH;
+      return;
+    }
+    if (oledReady && (millis() - lastDraw >= 200)) {
+      lastDraw = millis();
+      uint32_t remSec = (BOOT_RESET_HOLD_MS - elapsed + 999) / 1000;
+      char sub[24];
+      snprintf(sub, sizeof(sub), "Hold %lu s to reset", static_cast<unsigned long>(remSec));
+      showOledBanner("BTN HELD", sub);
+    }
+    delay(25);
   }
 }
 
@@ -582,15 +921,12 @@ void setup() {
 
   Wire.begin(PIN_SDA, PIN_SCL);
   oledReady = display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
+
+  loadSavedConfig();
+  checkBootWifiResetButton();
+
   if (oledReady) {
-    display.clearDisplay();
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 0);
-    display.println(F("ARAN EDGE NODE"));
-    display.setCursor(0, 16);
-    display.println(F("Connecting Wi-Fi..."));
-    display.display();
+    showOledBanner("ARAN EDGE", "Connecting Wi-Fi...");
   }
 
   mpuReady = initMpu6050();
@@ -602,8 +938,8 @@ void setup() {
 
   configureWifiMulti();
   if (!tryConnectWifi(WIFI_BOOT_WAIT_MS)) {
-    Serial.println(F("[WiFi] Timeout after 15 s; starting AP fallback."));
-    startApFallback();
+    Serial.println(F("[WiFi] Timeout after 15 s; starting ARAN-Setup portal."));
+    startSetupPortal();
   }
 }
 
@@ -623,6 +959,16 @@ void loop() {
   if (now - lastOledMs >= OLED_REFRESH_MS) {
     lastOledMs = now;
     updateOled();
+  }
+
+  if (portalMode) {
+    dnsServer.processNextRequest();
+    apServer.handleClient();
+    if (now - portalLastActivityMs >= PORTAL_IDLE_TIMEOUT_MS) {
+      Serial.println(F("[Portal] Idle timeout; switching to ARAN AP dashboard."));
+      startApFallback();
+    }
+    return;
   }
 
   if (apMode) {
