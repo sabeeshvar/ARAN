@@ -16,12 +16,47 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include <WiFiMulti.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <math.h>
 #include "secrets.h"
+
+// Backward compatibility if an older secrets.h only defines WIFI_SSID / WIFI_PASSWORD
+#ifndef WIFI1_SSID
+  #ifdef WIFI_SSID
+    #define WIFI1_SSID WIFI_SSID
+  #else
+    #define WIFI1_SSID ""
+  #endif
+#endif
+#ifndef WIFI1_PASSWORD
+  #ifdef WIFI_PASSWORD
+    #define WIFI1_PASSWORD WIFI_PASSWORD
+  #else
+    #define WIFI1_PASSWORD ""
+  #endif
+#endif
+#ifndef WIFI2_SSID
+  #define WIFI2_SSID ""
+#endif
+#ifndef WIFI2_PASSWORD
+  #define WIFI2_PASSWORD ""
+#endif
+#ifndef WIFI3_SSID
+  #define WIFI3_SSID ""
+#endif
+#ifndef WIFI3_PASSWORD
+  #define WIFI3_PASSWORD ""
+#endif
+#ifndef WIFI4_SSID
+  #define WIFI4_SSID ""
+#endif
+#ifndef WIFI4_PASSWORD
+  #define WIFI4_PASSWORD ""
+#endif
 
 // -----------------------------------------------------------------------------
 // Pin Definitions (ESP32 DevKit 30-pin)
@@ -83,6 +118,8 @@ enum RiskLevel : uint8_t {
 // -----------------------------------------------------------------------------
 Adafruit_SSD1306 display(128, 64, &Wire, -1);
 WebServer apServer(80);
+WiFiMulti wifiMulti;
+uint8_t   registeredApCount = 0;
 
 bool oledReady     = false;
 bool mpuReady      = false;
@@ -306,32 +343,102 @@ void updateOled() {
   if (!oledReady) return;
   display.clearDisplay();
   display.setTextSize(1);
+  display.setTextWrap(false);
   display.setTextColor(SSD1306_WHITE);
 
+  char line[24];
   display.setCursor(0, 0);
-  display.print(F("ARAN "));
-  display.print(riskLabelText(currentRisk));
-  if (buzzerMuted) {
-    display.print(F(" [MUTE]"));
-  }
+  snprintf(
+      line,
+      sizeof(line),
+      "ARAN %-7s %u/4%s",
+      riskLabelText(currentRisk),
+      activeRules,
+      buzzerMuted ? " [M]" : "");
+  display.print(line);
 
-  display.setCursor(0, 16);
-  display.printf("SOIL:%5.1f%% RAIN:%4.0f%%", soilPct, rainPct);
+  display.setCursor(0, 10);
+  display.printf("SOIL:%3.0f%%  RAIN:%3.0f%%", soilPct, rainPct);
 
-  display.setCursor(0, 28);
-  display.printf("TILT:%4.1fdg TURB:%4.0f%%", tiltDeg, turbPct);
+  display.setCursor(0, 20);
+  display.printf("TILT:%4.1fd TURB:%3.0f%%", tiltDeg, turbPct);
 
-  display.setCursor(0, 42);
-  display.printf("RULES ACTIVE: %u / 4", activeRules);
-
-  display.setCursor(0, 54);
   if (apMode) {
-    display.print(F("AP:192.168.4.1"));
+    display.setCursor(0, 32);
+    display.print(F("SSID:ARAN (AP MODE)"));
+    display.setCursor(0, 43);
+    display.print(F("IP:192.168.4.1"));
+    display.setCursor(0, 54);
+    display.print(F("RSSI:--   SRV:OFFLINE"));
+  } else if (WiFi.status() == WL_CONNECTED) {
+    String ssid = WiFi.SSID();
+    if (ssid.length() > 16) {
+      ssid = ssid.substring(0, 15) + "~";
+    }
+    display.setCursor(0, 32);
+    display.print(F("SSID:"));
+    display.print(ssid);
+
+    display.setCursor(0, 43);
+    display.print(F("IP:"));
+    display.print(WiFi.localIP().toString());
+
+    int rssiVal = static_cast<int>(WiFi.RSSI());
+    display.setCursor(0, 54);
+    snprintf(line, sizeof(line), "RSSI:%ddBm SRV:%s", rssiVal, serverOnline ? "OK" : "FAIL");
+    display.print(line);
   } else {
-    display.print(WiFi.status() == WL_CONNECTED ? F("WiFi:OK ") : F("WiFi:-- "));
-    display.print(serverOnline ? F("SRV:OK") : F("SRV:ERR"));
+    display.setCursor(0, 32);
+    display.print(F("SSID:Connecting..."));
+    display.setCursor(0, 43);
+    display.print(F("IP:0.0.0.0"));
+    display.setCursor(0, 54);
+    display.print(F("RSSI:--   SRV:FAIL"));
   }
   display.display();
+}
+
+void addKnownNetworkIfNonEmpty(const char* ssid, const char* password) {
+  if (ssid != nullptr && strlen(ssid) > 0) {
+    wifiMulti.addAP(ssid, (password != nullptr) ? password : "");
+    registeredApCount++;
+  }
+}
+
+void configureWifiMulti() {
+  wifiMulti.APlistClean();
+  registeredApCount = 0;
+  addKnownNetworkIfNonEmpty(WIFI1_SSID, WIFI1_PASSWORD);
+  addKnownNetworkIfNonEmpty(WIFI2_SSID, WIFI2_PASSWORD);
+  addKnownNetworkIfNonEmpty(WIFI3_SSID, WIFI3_PASSWORD);
+  addKnownNetworkIfNonEmpty(WIFI4_SSID, WIFI4_PASSWORD);
+  Serial.printf("[WiFi] Configured %u known network(s) in WiFiMulti.\n", registeredApCount);
+}
+
+bool tryConnectWifi(uint32_t maxWaitMs) {
+  if (registeredApCount == 0) {
+    Serial.println(F("[WiFi] No networks configured."));
+    return false;
+  }
+  WiFi.mode(WIFI_STA);
+  Serial.print(F("[WiFi] Connecting via WiFiMulti"));
+  uint32_t startMs = millis();
+  while ((millis() - startMs) < maxWaitMs) {
+    handleMuteButton();
+    if (wifiMulti.run(2500) == WL_CONNECTED) {
+      Serial.println();
+      Serial.print(F("[WiFi] Connected to "));
+      Serial.print(WiFi.SSID());
+      Serial.print(F(" IP="));
+      Serial.print(WiFi.localIP());
+      Serial.print(F(" RSSI="));
+      Serial.println(WiFi.RSSI());
+      return true;
+    }
+    Serial.print('.');
+  }
+  Serial.println();
+  return WiFi.status() == WL_CONNECTED;
 }
 
 void postReadingToServer() {
@@ -493,22 +600,8 @@ void setup() {
     Serial.println(F("[MPU6050] Not detected at 0x68."));
   }
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print(F("[WiFi] Connecting"));
-
-  uint32_t bootStart = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - bootStart) < WIFI_BOOT_WAIT_MS) {
-    handleMuteButton();
-    delay(250);
-    Serial.print('.');
-  }
-  Serial.println();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.print(F("[WiFi] Connected. IP="));
-    Serial.println(WiFi.localIP());
-  } else {
+  configureWifiMulti();
+  if (!tryConnectWifi(WIFI_BOOT_WAIT_MS)) {
     Serial.println(F("[WiFi] Timeout after 15 s; starting AP fallback."));
     startApFallback();
   }
@@ -539,9 +632,9 @@ void loop() {
 
   if (WiFi.status() != WL_CONNECTED) {
     serverOnline = false;
-    if (now - lastWifiRetryMs >= WIFI_RETRY_MS) {
+    if (registeredApCount > 0 && (now - lastWifiRetryMs >= WIFI_RETRY_MS)) {
       lastWifiRetryMs = now;
-      WiFi.reconnect();
+      wifiMulti.run(2000);
     }
   } else if (now - lastPostMs >= POST_INTERVAL_MS) {
     lastPostMs = now;
