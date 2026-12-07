@@ -21,11 +21,13 @@ Firmware for the **ESP32 DevKit v1 (30-pin)** landslide monitoring node (`firmwa
 
 ## Required Libraries (Arduino IDE / `arduino-cli`)
 
-- **Board package:** `esp32` by Espressif Systems (`esp32:esp32:esp32` / **ESP32 Dev Module**)
+- **Board package:** `esp32` by Espressif Systems (`esp32:esp32:esp32` / **ESP32 Dev Module**, tested with core `3.3.12`)
 - **Libraries (install from Library Manager):**
   - `Adafruit SSD1306`
   - `Adafruit GFX Library` (and `Adafruit BusIO` dependency)
-- Built-in ESP32 core libraries used: `Wire`, `WiFi`, `WebServer`, `HTTPClient`
+- **Built-in ESP32 core libraries used (no external WiFiManager library required):**
+  - `Wire`, `WiFi`, `WiFiMulti`, `WebServer`, `DNSServer`, `Preferences`, `HTTPClient`
+  - Uses a built-in `DNSServer` + `WebServer` captive portal instead of external `WiFiManager` to avoid port-80 `WebServer` conflicts with the offline `ARAN` dashboard while keeping LEDs, buzzer, and OLED non-blocking.
 
 ## Finding `SERVER_URL` & Opening Port 8000 on Windows
 
@@ -33,7 +35,7 @@ Firmware for the **ESP32 DevKit v1 (30-pin)** landslide monitoring node (`firmwa
    ```powershell
    .\scripts\show_ip.ps1
    ```
-   Copy the printed `http://<YOUR_IPV4>:8000` URL.
+   Copy the printed `http://<YOUR_IPV4>:8000` URL (or use a cloud `https://...` backend URL).
 2. Start the FastAPI backend bound to all interfaces (`0.0.0.0`) so the ESP32 can reach it over Wi-Fi:
    ```powershell
    uvicorn backend.main:app --host 0.0.0.0 --port 8000
@@ -46,19 +48,45 @@ Firmware for the **ESP32 DevKit v1 (30-pin)** landslide monitoring node (`firmwa
 ## Configuration & Flashing Steps
 
 1. Copy `firmware/ARAN_ESP32/secrets.h.example` to `firmware/ARAN_ESP32/secrets.h` (this file is git-ignored):
-   - Set `WIFI_SSID` and `WIFI_PASSWORD` (2.4 GHz Wi-Fi; ESP32 does not support 5 GHz).
-   - Set `SERVER_URL` to `http://<YOUR_LAPTOP_IPV4>:8000`.
+   - Set up to 4 known **2.4 GHz** networks in `WIFI1_SSID`/`WIFI1_PASSWORD` through `WIFI4_SSID`/`WIFI4_PASSWORD` (leave unused entries as `""`; empty entries are ignored). `WiFiMulti` tries them at boot and on reconnect.
+   - Set `SERVER_URL` to `http://<YOUR_LAPTOP_IPV4>:8000` (or an `https://...` URL).
    - Set `API_KEY` and `DEVICE_ID` (default `"ESP32-NODE-01"`).
 2. Open `firmware/ARAN_ESP32/ARAN_ESP32.ino` in Arduino IDE.
 3. Select **Tools → Board → esp32 → ESP32 Dev Module** and choose your COM port.
 4. Click **Upload**.
-5. Open **Serial Monitor** at `115200` baud:
-   - Type `cal` to print raw ADC values for soil, rain, and turbidity every `500 ms` for `30 s`, then update `SOIL_DRY/WET`, `RAIN_DRY/WET`, and `TURB_CLEAR/MUDDY` at the top of `ARAN_ESP32.ino`.
-   - Type `rebase` to re-capture the current MPU6050 orientation as `0°` tilt.
+5. Open **Serial Monitor** at `115200` baud for optional commands:
+   - `cal` — print raw ADC values for soil, rain, and turbidity every `500 ms` for `30 s`, then update `SOIL_DRY/WET`, `RAIN_DRY/WET`, and `TURB_CLEAR/MUDDY` at the top of `ARAN_ESP32.ino`.
+   - `rebase` — re-capture the current MPU6050 orientation as `0°` tilt.
+   - `wifireset` — erase saved Wi-Fi credentials from NVS (`Preferences`) and re-open setup if needed.
+   - `portal` — open the `ARAN-Setup` captive portal manually.
+   - `ap` — switch directly to the offline `ARAN` AP dashboard.
 
-## AP Fallback Mode
+## Captive Wi-Fi Setup Portal (`ARAN-Setup`)
 
-If the ESP32 cannot connect to Wi-Fi within `15 s` at boot, it automatically starts a local Access Point:
-- **SSID:** `ARAN`
-- **Password:** `aran1234`
-- **Fallback Dashboard URL:** `http://192.168.4.1`
+If none of the saved (NVS) or `secrets.h` networks connects within `15 s` at boot, the ESP32 starts a captive Wi-Fi setup portal:
+
+1. On your phone or laptop, connect to Wi-Fi network **`ARAN-Setup`** with password **`aran1234`**.
+2. Wait for the captive portal popup, or open **`http://192.168.4.1`** in a browser.
+3. Choose a scanned 2.4 GHz network from the dropdown (or enter an SSID manually), enter its Wi-Fi password, and optionally override **`Backend Server URL`** (`http://192.168.x.x:8000` or `https://...`).
+4. Click **Save & Connect**. The ESP32 stores the Wi-Fi credentials and server URL override in NVS (`Preferences` namespace `aran-cfg`), connects immediately, and reuses them on every future boot.
+
+### Captive-Portal Limitations
+
+- **HTTPS requests cannot be intercepted:** Phones/browsers using HSTS or opening HTTPS pages may not auto-launch the setup sheet, and phones with cellular data active may keep using mobile data. If the portal does not pop up automatically, confirm **"Stay connected without internet"**, pause mobile data if needed, and navigate manually to **`http://192.168.4.1`**.
+- **2.4 GHz Wi-Fi only:** The ESP32 radio only supports 2.4 GHz (802.11 b/g/n); 5 GHz SSIDs will not appear in scans or connect.
+- **WPA2-PSK / Open networks only:** Enterprise (802.1X) logins are not supported by the setup portal.
+
+## Resetting Saved Wi-Fi Credentials
+
+To clear saved Wi-Fi credentials from NVS (`wifi_ssid` and `wifi_pass`):
+- **Button at boot:** Hold the mute push-button (**GPIO 13**) for **`5 s`** immediately after powering on or resetting the ESP32 until the OLED shows **`WIFI RESET`**.
+- **Serial command:** Send **`wifireset`** over Serial (`115200` baud).
+
+## OLED Status & Offline AP Fallback (`ARAN`)
+
+- In normal Wi-Fi operation, the OLED displays risk state, active rules (`0/4`–`4/4`), mute indicator (`[M]`), sensor readings, connected **`SSID`**, **`IP`**, **`RSSI`** (`dBm`), and backend status (**`SRV:OK`** / **`SRV:FAIL`**).
+- From the setup portal, clicking **Use Offline Sensor Dashboard (AP: ARAN)** (or sending `ap` over Serial, or after `5 min` of portal inactivity) switches the ESP32 to its offline fallback AP:
+  - **SSID:** `ARAN`
+  - **Password:** `aran1234`
+  - **Fallback Dashboard URL:** `http://192.168.4.1` (includes an **Open Wi-Fi Setup Portal** button)
+- Local sensor sampling, LEDs, buzzer, mute button, and OLED continue operating normally whenever Wi-Fi or the backend server is unavailable.
