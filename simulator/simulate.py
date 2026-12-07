@@ -2,13 +2,21 @@
 
 import json
 import math
+import os
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
 
 API_URL = "http://127.0.0.1:8000/api/readings"
 DEVICE_ID = "ESP32-SIM-01"
+API_KEY = os.getenv("API_KEY", "").strip()
 
 
 def _build_opener() -> urllib.request.OpenerDirector:
@@ -62,8 +70,11 @@ def main() -> None:
     step = 0
     while True:
         payload = json.dumps(sensor_sample(step)).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if API_KEY:
+            headers["X-API-Key"] = API_KEY
         request = urllib.request.Request(
-            API_URL, data=payload, headers={"Content-Type": "application/json"}, method="POST"
+            API_URL, data=payload, headers=headers, method="POST"
         )
         try:
             with opener.open(request, timeout=5) as response:
