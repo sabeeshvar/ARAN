@@ -602,10 +602,183 @@ def test_export_to_supabase_with_mocked_client(monkeypatch, tmp_path):
 
     upsert_calls = fake_client.table.return_value.upsert.call_args_list
     assert len(upsert_calls[0].args[0]) == 2
+    assert "id" not in upsert_calls[0].args[0][0]
+    assert upsert_calls[0].kwargs.get("on_conflict") == "device_id,ts"
     assert {row["device_id"] for row in upsert_calls[1].args[0]} == {"ESP32-NODE-01", "ESP32-NODE-02"}
     assert all(row["online"] is False for row in upsert_calls[1].args[0])
     assert upsert_calls[2].args[0][0]["device_id"] == "ESP32-NODE-02"
+    assert "id" not in upsert_calls[2].args[0][0]
+    assert upsert_calls[2].kwargs.get("on_conflict") == "device_id,ts"
     test_engine.dispose()
+
+
+def test_acknowledge_alert_requires_api_key_except_localhost(client, monkeypatch):
+    from backend import config as app_config
+
+    monkeypatch.setattr(app_config, "API_KEY", "ack-secret-key")
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("DANGER", 0.99))
+
+    r1 = client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-ACK-1", "soil": 90, "rain": 95, "tilt": 22, "turb": 90},
+        headers={"X-API-Key": "ack-secret-key"},
+    )
+    assert r1.status_code == 201
+    aid1 = r1.json()["alert_id"]
+
+    # Remote client (default TestClient) must supply valid X-API-Key
+    assert client.patch(f"/api/alerts/{aid1}/acknowledge").status_code == 401
+    assert (
+        client.patch(
+            f"/api/alerts/{aid1}/acknowledge", headers={"X-Forwarded-For": "127.0.0.1"}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.patch(
+            f"/api/alerts/{aid1}/acknowledge", headers={"X-API-Key": "wrong"}
+        ).status_code
+        == 401
+    )
+
+    ok_remote = client.patch(
+        f"/api/alerts/{aid1}/acknowledge", headers={"X-API-Key": "ack-secret-key"}
+    )
+    assert ok_remote.status_code == 200
+    assert ok_remote.json()["acknowledged"] is True
+
+    # Localhost allowed without X-API-Key
+    r2 = client.post(
+        "/api/readings",
+        json={"device_id": "ESP32-ACK-2", "soil": 90, "rain": 95, "tilt": 22, "turb": 90},
+        headers={"X-API-Key": "ack-secret-key"},
+    )
+    aid2 = r2.json()["alert_id"]
+    with TestClient(main.app, client=("127.0.0.1", 50000)) as local_client:
+        ok_local = local_client.patch(f"/api/alerts/{aid2}/acknowledge")
+        assert ok_local.status_code == 200
+        assert ok_local.json()["acknowledged"] is True
+
+
+def test_production_startup_fails_without_api_key(monkeypatch):
+    from backend import config as app_config
+
+    monkeypatch.setattr(app_config, "ENVIRONMENT", "production")
+    monkeypatch.setattr(app_config, "REQUIRE_API_KEY", True)
+    monkeypatch.setattr(app_config, "API_KEY", "")
+
+    with pytest.raises(RuntimeError, match="API_KEY"):
+        app_config.validate_startup_config()
+    with pytest.raises(RuntimeError, match="API_KEY"):
+        with TestClient(main.app, raise_server_exceptions=True):
+            pass
+
+    monkeypatch.setattr(app_config, "ENVIRONMENT", "development")
+    monkeypatch.setattr(app_config, "REQUIRE_API_KEY", True)
+    with pytest.raises(RuntimeError, match="API_KEY"):
+        app_config.validate_startup_config()
+
+    monkeypatch.setattr(app_config, "API_KEY", "prod-api-key")
+    app_config.validate_startup_config()
+
+
+def test_supabase_sync_uses_postgres_ids_and_retries_throttle_after_failure(monkeypatch):
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import supabase_sync
+
+    supabase_sync.reset_sync_state()
+    readings_tbl = MagicMock()
+    alerts_tbl = MagicMock()
+    alerts_update_eq1 = MagicMock()
+    alerts_update_eq2 = MagicMock()
+    alerts_tbl.update.return_value.eq.return_value = alerts_update_eq1
+    alerts_update_eq1.eq.return_value = alerts_update_eq2
+
+    fake_client = MagicMock()
+    fake_client.table.side_effect = lambda name: {
+        "readings": readings_tbl,
+        "alerts": alerts_tbl,
+    }[name]
+
+    monkeypatch.setattr(app_config, "SUPABASE_ENABLED", True)
+    monkeypatch.setattr(supabase_sync, "_get_supabase_client", lambda: fake_client)
+
+    clock = [100.0]
+    monkeypatch.setattr(supabase_sync.time, "monotonic", lambda: clock[0])
+
+    # 1. Failed insert must NOT consume the 5-second throttle window
+    readings_tbl.insert.return_value.execute.side_effect = RuntimeError("502 Bad Gateway")
+    sample = {
+        "id": 99,
+        "device_id": "ESP32-RETRY",
+        "timestamp": "2026-12-13T00:00:00+00:00",
+        "soil": 40.0,
+        "rain": 10.0,
+        "tilt": 1.0,
+        "turb": 15.0,
+        "risk_label": "NORMAL",
+        "confidence": 0.95,
+    }
+    assert supabase_sync.sync_reading(sample) is False
+
+    # 2. Immediate retry 0.5s later succeeds and omits SQLite `id`
+    clock[0] = 100.5
+    readings_tbl.insert.return_value.execute.side_effect = None
+    assert supabase_sync.sync_reading(sample) is True
+    inserted_row = readings_tbl.insert.call_args.args[0]
+    assert "id" not in inserted_row
+    assert inserted_row["device_id"] == "ESP32-RETRY"
+
+    # 3. Subsequent reading within 5s after success IS throttled
+    clock[0] = 102.0
+    assert supabase_sync.sync_reading(sample) is False
+
+    # 4. insert_alert omits `id`; ack_alert matches by (device_id, ts)
+    alert_row = {
+        "id": 77,
+        "device_id": "ESP32-RETRY",
+        "timestamp": "2026-12-13T00:00:05+00:00",
+        "risk_label": "DANGER",
+        "message": "Alert",
+        "soil": 90.0,
+        "rain": 92.0,
+        "tilt": 18.0,
+        "turb": 88.0,
+        "acknowledged": False,
+    }
+    assert supabase_sync.insert_alert(alert_row) is True
+    assert "id" not in alerts_tbl.insert.call_args.args[0]
+
+    assert supabase_sync.ack_alert(alert_row) is True
+    alerts_tbl.update.return_value.eq.assert_called_once_with("device_id", "ESP32-RETRY")
+    alerts_update_eq1.eq.assert_called_once_with("ts", "2026-12-13T00:00:05+00:00")
+    alerts_update_eq2.execute.assert_called_once()
+    supabase_sync.reset_sync_state()
+
+
+def test_health_check_deep_db_and_model_503(client, monkeypatch):
+    from unittest.mock import MagicMock
+
+    ok_res = client.get("/api/health")
+    assert ok_res.status_code == 200
+    body = ok_res.json()
+    assert body["status"] == "ok"
+    assert body["database"] == "ok"
+
+    # Failure when ML model is unavailable -> 503
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "get_model_info", MagicMock(side_effect=RuntimeError("missing model")))
+        model_err = client.get("/api/health")
+        assert model_err.status_code == 503
+
+    # Failure when database query fails -> 503
+    broken_db = MagicMock()
+    broken_db.execute.side_effect = RuntimeError("db unavailable")
+    main.app.dependency_overrides[main.get_db] = lambda: broken_db
+    db_err = client.get("/api/health")
+    assert db_err.status_code == 503
+
 
 
 
