@@ -22,7 +22,7 @@ def _bool_from_env(name: str, default: bool = False) -> bool:
 
 
 def _path_from_env(name: str, default_rel: str) -> Path:
-    raw = os.getenv(name, default_rel).strip()
+    raw = os.getenv(name, "").strip().replace("\\", "/") or default_rel
     path = Path(raw)
     return path if path.is_absolute() else PROJECT_ROOT / path
 
@@ -30,7 +30,7 @@ def _path_from_env(name: str, default_rel: str) -> Path:
 DATABASE_URL = os.getenv(
     "DATABASE_URL", f"sqlite:///{(PROJECT_ROOT / 'aran.db').as_posix()}"
 )
-MODEL_PATH = Path(os.getenv("MODEL_PATH", str(PROJECT_ROOT / "ml" / "model.joblib")))
+MODEL_PATH = _path_from_env("MODEL_PATH", "ml/model.joblib")
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
 CORS_ORIGINS = _origins_from_env()
