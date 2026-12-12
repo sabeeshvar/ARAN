@@ -24,6 +24,7 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include <HTTPClient.h>
+#include <Ticker.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <math.h>
@@ -100,12 +101,14 @@ constexpr float THRESH_TURB = 60.0f; // %
 // -----------------------------------------------------------------------------
 constexpr uint8_t  OLED_ADDR         = 0x3C;
 constexpr uint8_t  MPU_ADDR          = 0x68;
-constexpr uint32_t WIFI_BOOT_WAIT_MS = 15000;
-constexpr uint32_t WIFI_RETRY_MS     = 10000;
-constexpr uint32_t POST_INTERVAL_MS  = 2000;
-constexpr uint32_t HTTP_TIMEOUT_MS   = 2000;
-constexpr uint32_t SAMPLE_MS         = 250;
-constexpr uint32_t OLED_REFRESH_MS   = 300;
+constexpr uint32_t WIFI_BOOT_WAIT_MS      = 15000;
+constexpr uint32_t WIFI_RETRY_MS          = 15000;
+constexpr uint32_t POST_INTERVAL_MS       = 2000;
+constexpr uint32_t HTTP_TIMEOUT_MS        = 2000;
+constexpr uint32_t SAMPLE_MS              = 250;
+constexpr uint32_t OLED_REFRESH_MS        = 300;
+constexpr uint32_t MPU_RETRY_MS           = 5000;
+constexpr uint8_t  MPU_FAIL_THRESHOLD     = 4;
 constexpr uint32_t CAL_DURATION_MS        = 30000;
 constexpr uint32_t CAL_PRINT_MS           = 500;
 constexpr uint32_t BOOT_RESET_HOLD_MS     = 5000;
@@ -130,10 +133,13 @@ WebServer apServer(80);
 DNSServer dnsServer;
 Preferences preferences;
 WiFiMulti wifiMulti;
+Ticker    ioTicker;
 uint8_t   registeredApCount = 0;
 
 bool oledReady     = false;
 bool mpuReady      = false;
+bool baselineCaptured = false;
+uint8_t mpuFailCount  = 0;
 bool apMode        = false;
 bool portalMode    = false;
 bool serverOnline  = false;
@@ -142,9 +148,16 @@ int  lastHttpCode  = 0;
 String   savedSsid;
 String   savedPass;
 String   activeServerUrl = String(SERVER_URL);
+String   activeDeviceId  = String(DEVICE_ID);
 String   portalStatusMsg;
 String   scannedNetworkOptions;
 uint32_t portalLastActivityMs = 0;
+
+// Shared state touched by 50 ms Ticker and loop()
+volatile RiskLevel currentRisk = RISK_SAFE;
+volatile bool      buzzerMuted = false;
+volatile bool      btnEventPending = false;
+volatile bool      btnEventMutedState = false;
 
 void startSetupPortal();
 void startApFallback();
@@ -158,10 +171,8 @@ float baseAx = 0.0f, baseAy = 0.0f, baseAz = 1.0f;
 int   rawSoil = 0, rawRain = 0, rawTurb = 0;
 float soilPct = 0.0f, rainPct = 0.0f, tiltDeg = 0.0f, turbPct = 0.0f;
 uint8_t   activeRules = 0;
-RiskLevel currentRisk = RISK_SAFE;
 
-// Mute button state
-bool     buzzerMuted     = false;
+// Mute button debounce state (serviced in Ticker / boot)
 bool     lastBtnReading  = HIGH;
 bool     stableBtnState  = HIGH;
 uint32_t lastDebounceMs  = 0;
@@ -171,6 +182,7 @@ uint32_t lastSampleMs    = 0;
 uint32_t lastOledMs      = 0;
 uint32_t lastPostMs      = 0;
 uint32_t lastWifiRetryMs = 0;
+uint32_t lastMpuRetryMs  = 0;
 uint32_t lastBuzzerMs    = 0;
 bool     buzzerPhase     = false;
 
@@ -251,6 +263,8 @@ void storeTiltBaseline() {
       baseAy = sumY / mag;
       baseAz = sumZ / mag;
       mpuReady = true;
+      baselineCaptured = true;
+      mpuFailCount = 0;
       Serial.println(F("[MPU6050] Tilt baseline stored."));
       return;
     }
@@ -261,8 +275,27 @@ void storeTiltBaseline() {
 float computeTiltChangeDeg() {
   float ax, ay, az;
   if (!readMpuAccel(ax, ay, az)) {
+    if (mpuFailCount < MPU_FAIL_THRESHOLD) {
+      mpuFailCount++;
+    }
+    if (mpuFailCount >= MPU_FAIL_THRESHOLD) {
+      mpuFailCount = 0;
+      Serial.println(F("[MPU6050] Consecutive read failures; attempting I2C recovery..."));
+      if (initMpu6050()) {
+        mpuReady = true;
+        Serial.println(F("[MPU6050] Re-initialized after I2C error."));
+        if (!baselineCaptured) {
+          storeTiltBaseline();
+        }
+      } else {
+        mpuReady = false;
+        lastMpuRetryMs = millis();
+      }
+    }
     return tiltDeg; // Retain last reading if I2C read transiently fails
   }
+
+  mpuFailCount = 0;
   float mag = sqrtf(ax * ax + ay * ay + az * az);
   if (mag < 0.001f) return tiltDeg;
 
@@ -292,6 +325,21 @@ void sampleSensorsAndEvaluate() {
   soilPct = mapClampedPercent(rawSoil, SOIL_DRY, SOIL_WET);
   rainPct = mapClampedPercent(rawRain, RAIN_DRY, RAIN_WET);
   turbPct = mapClampedPercent(rawTurb, TURB_CLEAR, TURB_MUDDY);
+
+  if (!mpuReady) {
+    uint32_t now = millis();
+    if ((now - lastMpuRetryMs) >= MPU_RETRY_MS) {
+      lastMpuRetryMs = now;
+      if (initMpu6050()) {
+        mpuReady = true;
+        if (!baselineCaptured) {
+          storeTiltBaseline();
+        } else {
+          Serial.println(F("[MPU6050] Recovered."));
+        }
+      }
+    }
+  }
   tiltDeg = mpuReady ? computeTiltChangeDeg() : 0.0f;
 
   uint8_t hits = 0;
@@ -320,10 +368,11 @@ void handleMuteButton() {
   if ((now - lastDebounceMs) > 50 && reading != stableBtnState) {
     stableBtnState = reading;
     if (stableBtnState == LOW) {
-      buzzerMuted = !buzzerMuted;
-      Serial.print(F("[BTN] Buzzer "));
-      Serial.println(buzzerMuted ? F("MUTED") : F("UNMUTED"));
-      if (buzzerMuted) {
+      bool nextMuted = !buzzerMuted;
+      buzzerMuted = nextMuted;
+      btnEventMutedState = nextMuted;
+      btnEventPending = true;
+      if (nextMuted) {
         digitalWrite(PIN_BUZZER, LOW);
       }
     }
@@ -332,35 +381,42 @@ void handleMuteButton() {
 
 void updateLedsAndBuzzer() {
   uint32_t now = millis();
+  RiskLevel risk = currentRisk;
+  bool muted = buzzerMuted;
 
-  digitalWrite(PIN_LED_GREEN,  currentRisk == RISK_SAFE    ? HIGH : LOW);
-  digitalWrite(PIN_LED_YELLOW, currentRisk == RISK_WARNING ? HIGH : LOW);
+  digitalWrite(PIN_LED_GREEN,  risk == RISK_SAFE    ? HIGH : LOW);
+  digitalWrite(PIN_LED_YELLOW, risk == RISK_WARNING ? HIGH : LOW);
 
-  if (currentRisk == RISK_DANGER) {
+  if (risk == RISK_DANGER) {
     bool blink = ((now / 250) % 2) == 0;
     digitalWrite(PIN_LED_RED, blink ? HIGH : LOW);
   } else {
     digitalWrite(PIN_LED_RED, LOW);
   }
 
-  if (buzzerMuted || currentRisk == RISK_SAFE) {
+  if (muted || risk == RISK_SAFE) {
     digitalWrite(PIN_BUZZER, LOW);
     return;
   }
 
-  if (currentRisk == RISK_WARNING) {
+  if (risk == RISK_WARNING) {
     if (now - lastBuzzerMs >= (buzzerPhase ? 150UL : 3850UL)) {
       lastBuzzerMs = now;
       buzzerPhase = !buzzerPhase;
       digitalWrite(PIN_BUZZER, buzzerPhase ? HIGH : LOW);
     }
-  } else if (currentRisk == RISK_DANGER) {
+  } else if (risk == RISK_DANGER) {
     if (now - lastBuzzerMs >= 250UL) {
       lastBuzzerMs = now;
       buzzerPhase = !buzzerPhase;
       digitalWrite(PIN_BUZZER, buzzerPhase ? HIGH : LOW);
     }
   }
+}
+
+void serviceHardwareIo() {
+  handleMuteButton();
+  updateLedsAndBuzzer();
 }
 
 void showOledBanner(const char* title, const char* subtitle) {
@@ -451,15 +507,25 @@ String normalizeServerUrl(String url) {
   return url;
 }
 
+String normalizeDeviceId(String devId) {
+  devId.trim();
+  if (devId.length() > 100) {
+    devId = devId.substring(0, 100);
+  }
+  return devId;
+}
+
 void loadSavedConfig() {
   savedSsid = "";
   savedPass = "";
   String savedUrl = "";
+  String savedDev = "";
 
   if (preferences.begin(NVS_NAMESPACE, true)) {
     savedSsid = preferences.getString("wifi_ssid", "");
     savedPass = preferences.getString("wifi_pass", "");
-    savedUrl = preferences.getString("server_url", "");
+    savedUrl  = preferences.getString("server_url", "");
+    savedDev  = preferences.getString("device_id", "");
     preferences.end();
   }
 
@@ -469,9 +535,21 @@ void loadSavedConfig() {
   } else {
     activeServerUrl = normalizeServerUrl(String(SERVER_URL));
   }
+
+  savedDev = normalizeDeviceId(savedDev);
+  if (savedDev.length() > 0) {
+    activeDeviceId = savedDev;
+  } else {
+    String fallbackDev = normalizeDeviceId(String(DEVICE_ID));
+    activeDeviceId = fallbackDev.length() > 0 ? fallbackDev : String("ESP32-NODE-01");
+  }
 }
 
-void saveConfigToNvs(const String& ssid, const String& pass, const String& serverUrl) {
+void saveConfigToNvs(
+    const String& ssid,
+    const String& pass,
+    const String& serverUrl,
+    const String& deviceId) {
   preferences.begin(NVS_NAMESPACE, false);
   if (ssid.length() > 0) {
     preferences.putString("wifi_ssid", ssid);
@@ -486,6 +564,15 @@ void saveConfigToNvs(const String& ssid, const String& pass, const String& serve
   } else {
     preferences.remove("server_url");
     activeServerUrl = normalizeServerUrl(String(SERVER_URL));
+  }
+  String cleanDev = normalizeDeviceId(deviceId);
+  if (cleanDev.length() > 0) {
+    preferences.putString("device_id", cleanDev);
+    activeDeviceId = cleanDev;
+  } else {
+    preferences.remove("device_id");
+    String fallbackDev = normalizeDeviceId(String(DEVICE_ID));
+    activeDeviceId = fallbackDev.length() > 0 ? fallbackDev : String("ESP32-NODE-01");
   }
   preferences.end();
   Serial.println(F("[NVS] Configuration saved."));
@@ -530,13 +617,15 @@ bool tryConnectWifi(uint32_t maxWaitMs) {
   Serial.print(F("[WiFi] Connecting via WiFiMulti"));
   uint32_t startMs = millis();
   while ((millis() - startMs) < maxWaitMs) {
-    handleMuteButton();
     if ((millis() - lastSampleMs) >= SAMPLE_MS) {
       lastSampleMs = millis();
       sampleSensorsAndEvaluate();
     }
-    updateLedsAndBuzzer();
-    if (wifiMulti.run(2500) == WL_CONNECTED) {
+    if ((millis() - lastOledMs) >= OLED_REFRESH_MS) {
+      lastOledMs = millis();
+      updateOled();
+    }
+    if (wifiMulti.run(1200) == WL_CONNECTED) {
       Serial.println();
       Serial.print(F("[WiFi] Connected to "));
       Serial.print(WiFi.SSID());
@@ -552,6 +641,27 @@ bool tryConnectWifi(uint32_t maxWaitMs) {
   return WiFi.status() == WL_CONNECTED;
 }
 
+String jsonEscape(const String& raw) {
+  String out;
+  out.reserve(raw.length() + 8);
+  for (size_t i = 0; i < raw.length(); ++i) {
+    char c = raw[i];
+    if (c == '\\') out += F("\\\\");
+    else if (c == '"') out += F("\\\"");
+    else if (c == '\n') out += F("\\n");
+    else if (c == '\r') out += F("\\r");
+    else if (c == '\t') out += F("\\t");
+    else if (static_cast<uint8_t>(c) < 0x20) {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(static_cast<uint8_t>(c)));
+      out += buf;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
 void postReadingToServer() {
   if (apMode || portalMode || WiFi.status() != WL_CONNECTED) {
     serverOnline = false;
@@ -565,13 +675,12 @@ void postReadingToServer() {
   uint32_t freeHeap = ESP.getFreeHeap();
   uint32_t uptimeS  = millis() / 1000UL;
 
-  char payload[256];
+  char metricsPart[192];
   snprintf(
-      payload,
-      sizeof(payload),
-      "{\"device_id\":\"%s\",\"soil\":%.2f,\"rain\":%.2f,\"tilt\":%.2f,"
+      metricsPart,
+      sizeof(metricsPart),
+      "\"soil\":%.2f,\"rain\":%.2f,\"tilt\":%.2f,"
       "\"turb\":%.2f,\"rssi\":%d,\"free_heap\":%lu,\"uptime_s\":%lu}",
-      DEVICE_ID,
       soilPct,
       rainPct,
       tiltDeg,
@@ -580,8 +689,18 @@ void postReadingToServer() {
       static_cast<unsigned long>(freeHeap),
       static_cast<unsigned long>(uptimeS));
 
+  String payload;
+  payload.reserve(320);
+  payload += F("{\"device_id\":\"");
+  payload += jsonEscape(activeDeviceId);
+  payload += F("\",");
+  payload += metricsPart;
+
   HTTPClient http;
-  String endpoint = activeServerUrl + "/api/readings";
+  String endpoint;
+  endpoint.reserve(activeServerUrl.length() + 16);
+  endpoint = activeServerUrl;
+  endpoint += F("/api/readings");
   uint32_t timeoutMs = activeServerUrl.startsWith("https://") ? 4000 : HTTP_TIMEOUT_MS;
   http.setConnectTimeout(timeoutMs);
   http.setTimeout(timeoutMs);
@@ -593,7 +712,7 @@ void postReadingToServer() {
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-API-Key", API_KEY);
 
-  lastHttpCode = http.POST(reinterpret_cast<uint8_t*>(payload), strlen(payload));
+  lastHttpCode = http.POST(payload);
   http.end();
 
   serverOnline = (lastHttpCode >= 200 && lastHttpCode < 300);
@@ -620,6 +739,7 @@ String htmlEscape(const String& raw) {
 void refreshWifiScan() {
   int count = WiFi.scanNetworks(false, false);
   scannedNetworkOptions = "";
+  scannedNetworkOptions.reserve(1024);
   if (count > 0) {
     for (int i = 0; i < count; ++i) {
       String ssid = WiFi.SSID(i);
@@ -649,7 +769,9 @@ void handleApRoot() {
   if (portalMode) {
     portalLastActivityMs = millis();
   }
-  String html = F(
+  String html;
+  html.reserve(2048);
+  html += F(
       "<!doctype html><html><head><meta charset='utf-8'>"
       "<meta http-equiv='refresh' content='2'>"
       "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -661,6 +783,7 @@ void handleApRoot() {
       ".btn{margin-top:12px;width:100%;padding:10px;background:#3a6b8c;color:#fff;border:0;border-radius:6px;font-family:monospace;cursor:pointer;}"
       "</style></head><body><div class='card'>"
       "<h2>ARAN ESP32 (AP MODE)</h2>");
+  html += "<div class='row'><span>Device ID</span><strong>" + htmlEscape(activeDeviceId) + "</strong></div>";
   html += "<div class='risk'>STATUS: " + String(riskLabelText(currentRisk)) + " (" + String(activeRules) + "/4)</div>";
   html += "<div class='row'><span>Soil Moisture</span><strong>" + String(soilPct, 1) + " %</strong></div>";
   html += "<div class='row'><span>Rain Intensity</span><strong>" + String(rainPct, 1) + " %</strong></div>";
@@ -675,7 +798,9 @@ void handleApRoot() {
 
 void handlePortalRoot() {
   portalLastActivityMs = millis();
-  String html = F(
+  String html;
+  html.reserve(3072);
+  html += F(
       "<!doctype html><html><head><meta charset='utf-8'>"
       "<meta name='viewport' content='width=device-width,initial-scale=1'>"
       "<title>ARAN Wi-Fi Setup</title>"
@@ -705,6 +830,8 @@ void handlePortalRoot() {
   html += F("<input id='password' name='password' type='password' placeholder='Leave blank for open network'>");
   html += F("<label for='server_url'>Backend Server URL (HTTP or HTTPS)</label>");
   html += "<input id='server_url' name='server_url' type='text' value='" + htmlEscape(activeServerUrl) + "' placeholder='http://192.168.1.100:8000'>";
+  html += F("<label for='device_id'>Device ID</label>");
+  html += "<input id='device_id' name='device_id' type='text' maxlength='100' value='" + htmlEscape(activeDeviceId) + "' placeholder='ESP32-NODE-01'>";
   html += F("<button class='btn' type='submit'>Save &amp; Connect</button></form>");
   html += F("<form method='POST' action='/offline'><button class='btn btn-sec' type='submit'>Use Offline Sensor Dashboard (AP: ARAN)</button></form>");
   html += F("<p class='note'><a href='/dashboard'>View live sensor readings now</a></p>");
@@ -735,6 +862,7 @@ void handlePortalSave() {
   String chosenSsid = manualSsid.length() > 0 ? manualSsid : selectedSsid;
   String newPass = apServer.arg("password");
   String newUrl = apServer.arg("server_url");
+  String newDev = apServer.arg("device_id");
 
   if (chosenSsid.length() == 0 && savedSsid.length() == 0 && registeredApCount == 0) {
     portalStatusMsg = "Select or enter a Wi-Fi SSID before saving.";
@@ -742,9 +870,11 @@ void handlePortalSave() {
     return;
   }
 
-  saveConfigToNvs(chosenSsid, newPass, newUrl);
+  saveConfigToNvs(chosenSsid, newPass, newUrl, newDev);
 
-  String html = F(
+  String html;
+  html.reserve(1024);
+  html += F(
       "<!doctype html><html><head><meta charset='utf-8'>"
       "<meta name='viewport' content='width=device-width,initial-scale=1'>"
       "<title>Connecting...</title>"
@@ -752,7 +882,9 @@ void handlePortalSave() {
       ".card{max-width:420px;margin:auto;background:#23282d;padding:18px;border-radius:10px;border:1px solid #444d56;}"
       "</style></head><body><div class='card'><h3>Settings Saved</h3><p>Connecting to ");
   html += htmlEscape(chosenSsid.length() > 0 ? chosenSsid : String("known Wi-Fi"));
-  html += F("...</p><p>Server: ");
+  html += F("...</p><p>Device: ");
+  html += htmlEscape(activeDeviceId);
+  html += F("</p><p>Server: ");
   html += htmlEscape(activeServerUrl);
   html += F("</p><p>Check the OLED display for connection status.</p></div></body></html>");
   apServer.send(200, "text/html", html);
@@ -904,6 +1036,8 @@ void checkBootWifiResetButton() {
 void setup() {
   Serial.begin(115200);
   analogReadResolution(12);
+  analogSetAttenuation(ADC_11db);
+  serialLine.reserve(64);
 
   pinMode(PIN_SOIL, INPUT);
   pinMode(PIN_RAIN, INPUT);
@@ -924,6 +1058,7 @@ void setup() {
 
   loadSavedConfig();
   checkBootWifiResetButton();
+  ioTicker.attach_ms(50, serviceHardwareIo);
 
   if (oledReady) {
     showOledBanner("ARAN EDGE", "Connecting Wi-Fi...");
@@ -933,6 +1068,7 @@ void setup() {
   if (mpuReady) {
     storeTiltBaseline();
   } else {
+    lastMpuRetryMs = millis();
     Serial.println(F("[MPU6050] Not detected at 0x68."));
   }
 
@@ -946,15 +1082,17 @@ void setup() {
 void loop() {
   uint32_t now = millis();
 
-  handleMuteButton();
+  if (btnEventPending) {
+    btnEventPending = false;
+    Serial.print(F("[BTN] Buzzer "));
+    Serial.println(btnEventMutedState ? F("MUTED") : F("UNMUTED"));
+  }
   handleSerialCommands();
 
   if (now - lastSampleMs >= SAMPLE_MS) {
     lastSampleMs = now;
     sampleSensorsAndEvaluate();
   }
-
-  updateLedsAndBuzzer();
 
   if (now - lastOledMs >= OLED_REFRESH_MS) {
     lastOledMs = now;
@@ -980,7 +1118,7 @@ void loop() {
     serverOnline = false;
     if (registeredApCount > 0 && (now - lastWifiRetryMs >= WIFI_RETRY_MS)) {
       lastWifiRetryMs = now;
-      wifiMulti.run(2000);
+      wifiMulti.run(1200);
     }
   } else if (now - lastPostMs >= POST_INTERVAL_MS) {
     lastPostMs = now;
