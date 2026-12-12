@@ -44,6 +44,7 @@ let wiresLive = false;
 let wireAnimationHandle = null;
 let sharedAudioCtx = null;
 let audioUnlocked = false;
+let runtimeApiKey = "";
 
 /* ==========================================================================
    UTILITY HELPERS
@@ -1187,6 +1188,27 @@ async function startCloudListeners() {
   }
 }
 
+function getApiKeyHeaders() {
+  const inputVal = document.getElementById("alerts-api-key")?.value?.trim() || "";
+  const key = runtimeApiKey || inputVal;
+  return key ? { "X-API-Key": key } : {};
+}
+
+function setRuntimeApiKey(key) {
+  runtimeApiKey = String(key || "").trim();
+  const inputEl = document.getElementById("alerts-api-key");
+  if (inputEl && inputEl.value.trim() !== runtimeApiKey) {
+    inputEl.value = runtimeApiKey;
+  }
+}
+
+async function patchAcknowledgeAlert(alertId) {
+  return fetchJSON(`${API}/alerts/${alertId}/acknowledge`, {
+    method: "PATCH",
+    headers: getApiKeyHeaders(),
+  });
+}
+
 async function acknowledgeAlerts(ids) {
   if (demoMode) {
     demoAlerts.forEach((a) => {
@@ -1199,9 +1221,28 @@ async function acknowledgeAlerts(ids) {
     ? alertsCache.filter((a) => !a.acknowledged && ids.includes(a.id))
     : alertsCache.filter((a) => !a.acknowledged);
   if (!targets.length) return;
-  await Promise.all(
-    targets.map((alert) => fetchJSON(`${API}/alerts/${alert.id}/acknowledge`, { method: "PATCH" }))
-  );
+  try {
+    await Promise.all(targets.map((alert) => patchAcknowledgeAlert(alert.id)));
+  } catch (error) {
+    if (!String(error.message).includes("401")) {
+      console.error("Acknowledge failed:", error);
+      return;
+    }
+    const entered = window.prompt("Enter X-API-Key to acknowledge alerts:");
+    if (!entered || !entered.trim()) return;
+    setRuntimeApiKey(entered);
+    try {
+      await Promise.all(targets.map((alert) => patchAcknowledgeAlert(alert.id)));
+    } catch (retryError) {
+      console.warn("Acknowledge unauthorized or failed:", retryError);
+      const testStatusEl = document.getElementById("test-alert-status");
+      if (testStatusEl) {
+        testStatusEl.textContent = "INVALID X-API-KEY";
+        testStatusEl.classList.remove("hidden");
+      }
+      return;
+    }
+  }
   previousDangerKey = null;
   await refreshControlRoom();
 }
@@ -1509,26 +1550,24 @@ function setupControls() {
     if (!Number.isNaN(id)) acknowledgeAlerts([id]);
   });
 
-  // Send test alert button (ALERTS view -> POST /api/telegram/test with X-API-Key)
+  // Send test alert & Acknowledge key input (in-memory only, never persisted to disk)
   const apiKeyInput = document.getElementById("alerts-api-key");
   const testStatusEl = document.getElementById("test-alert-status");
   if (apiKeyInput) {
-    apiKeyInput.value = sessionStorage.getItem("aran-api-key") || "";
+    apiKeyInput.value = runtimeApiKey;
     apiKeyInput.addEventListener("input", () => {
-      sessionStorage.setItem("aran-api-key", apiKeyInput.value);
+      runtimeApiKey = apiKeyInput.value.trim();
     });
   }
   document.getElementById("btn-send-test-alert")?.addEventListener("click", async () => {
-    const apiKey = apiKeyInput ? apiKeyInput.value.trim() : "";
     if (testStatusEl) {
       testStatusEl.textContent = "SENDING…";
       testStatusEl.classList.remove("hidden");
     }
     try {
-      const headers = apiKey ? { "X-API-Key": apiKey } : {};
       const res = await fetchJSON(`${API}/telegram/test`, {
         method: "POST",
-        headers,
+        headers: getApiKeyHeaders(),
       });
       if (testStatusEl) {
         testStatusEl.textContent = res.status === "sent" ? "SENT TO TELEGRAM" : "SKIPPED / DISABLED";

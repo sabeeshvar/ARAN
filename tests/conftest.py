@@ -5,6 +5,8 @@ import os
 import pytest
 
 # Force cloud mirrors and Telegram off and blank credentials BEFORE backend modules import.
+os.environ["ENVIRONMENT"] = "development"
+os.environ["REQUIRE_API_KEY"] = "false"
 os.environ["SUPABASE_ENABLED"] = "false"
 os.environ["FIREBASE_ENABLED"] = "false"
 os.environ["TELEGRAM_ENABLED"] = "false"
@@ -22,6 +24,8 @@ def _isolate_cloud_settings(monkeypatch):
     from backend import config as app_config
     from backend import firebase_sync, supabase_sync, telegram_notify
 
+    monkeypatch.setattr(app_config, "ENVIRONMENT", "development")
+    monkeypatch.setattr(app_config, "REQUIRE_API_KEY", False)
     monkeypatch.setattr(app_config, "SUPABASE_ENABLED", False)
     monkeypatch.setattr(app_config, "FIREBASE_ENABLED", False)
     monkeypatch.setattr(app_config, "TELEGRAM_ENABLED", False)

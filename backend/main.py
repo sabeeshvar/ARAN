@@ -65,6 +65,7 @@ def _ensure_schema_columns(target_engine) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    config.validate_startup_config()
     Base.metadata.create_all(bind=engine)
     _ensure_schema_columns(engine)
     # Fail during startup rather than accepting readings without a working model.
@@ -189,11 +190,27 @@ def _alert_dict(alert: Alert) -> dict:
     }
 
 
+def _is_localhost_client(request: Request) -> bool:
+    client_host = request.client.host if request.client else ""
+    return client_host in {"127.0.0.1", "::1"}
+
+
 def _require_api_key_if_configured(x_api_key: str | None) -> None:
     """Enforce X-API-Key when API_KEY is configured on the server."""
     if config.API_KEY:
         if not x_api_key or not hmac.compare_digest(x_api_key, config.API_KEY):
             raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+
+
+def _require_api_key_or_localhost(
+    request: Request, x_api_key: str | None, *, require_when_unset: bool = False
+) -> None:
+    """Allow direct localhost dashboard calls; require X-API-Key from remote clients."""
+    if _is_localhost_client(request):
+        return
+    if require_when_unset and not config.API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    _require_api_key_if_configured(x_api_key)
 
 
 @app.post("/api/readings", response_model=ReadingResponse, status_code=201)
@@ -335,10 +352,13 @@ def list_alerts(
 @app.patch("/api/alerts/{alert_id}/acknowledge", response_model=AlertResponse)
 def acknowledge_alert(
     alert_id: int,
+    request: Request,
     background_tasks: BackgroundTasks,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     db: Session = Depends(get_db),
 ):
-    """Mark one alert acknowledged so it can be dismissed from the dashboard."""
+    """Mark one alert acknowledged (localhost allowed without key; X-API-Key required remotely)."""
+    _require_api_key_or_localhost(request, x_api_key)
     alert = db.get(Alert, alert_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="Alert not found")
@@ -358,11 +378,7 @@ def test_telegram_alert(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ):
     """Send a manual test Telegram alert (open to localhost; X-API-Key required otherwise)."""
-    client_host = request.client.host if request.client else ""
-    is_localhost = client_host in {"127.0.0.1", "::1"}
-    if not is_localhost:
-        if not config.API_KEY or not x_api_key or not hmac.compare_digest(x_api_key, config.API_KEY):
-            raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    _require_api_key_or_localhost(request, x_api_key, require_when_unset=True)
     sent = telegram_notify.send_test_alert()
     return {"status": "sent" if sent else "skipped"}
 
