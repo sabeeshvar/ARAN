@@ -29,11 +29,10 @@ def client(monkeypatch, tmp_path):
             db.close()
 
     main.app.dependency_overrides[main.get_db] = override_get_db
-    with monkeypatch.context() as patch:
-        patch.setattr(main, "engine", test_engine)
-        patch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("NORMAL", 0.94))
-        with TestClient(main.app, raise_server_exceptions=True) as test_client:
-            yield test_client
+    monkeypatch.setattr(main, "engine", test_engine)
+    monkeypatch.setattr(main, "predict_risk", lambda soil, rain, tilt, turb: ("NORMAL", 0.94))
+    with TestClient(main.app, raise_server_exceptions=True) as test_client:
+        yield test_client
     main.app.dependency_overrides.clear()
     test_engine.dispose()
 
@@ -450,6 +449,163 @@ def test_post_readings_enforces_api_key_when_configured(client, monkeypatch):
     ok = client.post("/api/readings", json=payload, headers={"X-API-Key": "node-secret-key"})
     assert ok.status_code == 201
     assert ok.json()["device_id"] == "ESP32-AUTH"
+
+
+def test_e2e_unmocked_ml_post_latest_and_export(monkeypatch, tmp_path):
+    """Verify full POST /api/readings -> real RF model -> SQLite -> /api/latest -> /api/export.csv."""
+    database_path = tmp_path / "e2e.db"
+    test_engine = create_engine(
+        f"sqlite:///{database_path}", connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(bind=test_engine)
+    test_session = sessionmaker(bind=test_engine, autoflush=False, autocommit=False)
+
+    def override_get_db():
+        db = test_session()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    main.app.dependency_overrides[main.get_db] = override_get_db
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(main, "engine", test_engine)
+            with TestClient(main.app, raise_server_exceptions=True) as real_client:
+                normal_res = real_client.post(
+                    "/api/readings",
+                    json={"device_id": "ESP32-E2E", "soil": 32, "rain": 5, "tilt": 0.5, "turb": 10},
+                )
+                assert normal_res.status_code == 201
+                normal_data = normal_res.json()
+                assert normal_data["risk_label"] == "NORMAL"
+                assert normal_data["alert_id"] is None
+                assert normal_data["probabilities"]["NORMAL"] > 0.5
+
+                danger_res = real_client.post(
+                    "/api/readings",
+                    json={"device_id": "ESP32-E2E", "soil": 92, "rain": 95, "tilt": 24, "turb": 94},
+                )
+                assert danger_res.status_code == 201
+                danger_data = danger_res.json()
+                assert danger_data["risk_label"] == "DANGER"
+                assert danger_data["alert_id"] is not None
+                assert danger_data["probabilities"]["DANGER"] > 0.5
+
+                latest_res = real_client.get("/api/latest")
+                assert latest_res.status_code == 200
+                latest_data = latest_res.json()
+                assert latest_data["id"] == danger_data["id"]
+                assert latest_data["risk_label"] == "DANGER"
+                assert latest_data["alert_id"] == danger_data["alert_id"]
+
+                csv_res = real_client.get("/api/export.csv")
+                assert csv_res.status_code == 200
+                assert "id,device_id,timestamp,soil,rain,tilt,turb,risk_label,confidence" in csv_res.text
+                assert "NORMAL" in csv_res.text
+                assert "DANGER" in csv_res.text
+                assert "ESP32-E2E" in csv_res.text
+    finally:
+        main.app.dependency_overrides.clear()
+        test_engine.dispose()
+
+
+def test_simulator_phases_produce_valid_readings():
+    """Verify simulator sensor_sample cycles through NORMAL, WATCH, and DANGER within schema ranges."""
+    from backend.schemas import ReadingCreate
+    from simulator.simulate import sensor_sample
+
+    normal = sensor_sample(0)
+    watch = sensor_sample(10)
+    danger = sensor_sample(20)
+    cycled = sensor_sample(30)
+
+    for sample in (normal, watch, danger, cycled):
+        validated = ReadingCreate(**sample)
+        assert validated.device_id == "ESP32-SIM-01"
+
+    assert normal["soil"] < 45 and normal["tilt"] < 2
+    assert watch["soil"] >= 60 and watch["rain"] >= 55
+    assert danger["soil"] >= 75 and danger["tilt"] >= 15
+    assert cycled["soil"] == normal["soil"] and cycled["tilt"] == normal["tilt"]
+
+
+def test_export_to_supabase_with_mocked_client(monkeypatch, tmp_path):
+    """Verify scripts/export_to_supabase exports SQLite tables using a mocked Supabase client."""
+    from unittest.mock import MagicMock
+    from backend import config as app_config
+    from backend import supabase_sync
+    from backend.models import Alert, Prediction, Reading
+    from scripts import export_to_supabase
+
+    # Disabled Supabase raises cleanly
+    with pytest.raises(RuntimeError):
+        export_to_supabase.export_all()
+
+    db_path = tmp_path / "export_src.db"
+    test_engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=test_engine)
+    session_factory = sessionmaker(bind=test_engine, autoflush=False, autocommit=False)
+
+    now_utc = datetime.now(timezone.utc)
+    with session_factory() as db:
+        r1 = Reading(
+            device_id="ESP32-NODE-01",
+            timestamp=now_utc,
+            soil=30.0,
+            rain=8.0,
+            tilt=0.5,
+            turb=12.0,
+            rssi=-55,
+        )
+        r1.prediction = Prediction(
+            risk_label="NORMAL", confidence=0.98, prob_normal=0.98, prob_watch=0.02, prob_danger=0.0
+        )
+        r2 = Reading(
+            device_id="ESP32-NODE-02",
+            timestamp=now_utc,
+            soil=88.0,
+            rain=92.0,
+            tilt=20.0,
+            turb=85.0,
+            rssi=-62,
+        )
+        r2.prediction = Prediction(
+            risk_label="DANGER", confidence=0.97, prob_normal=0.0, prob_watch=0.03, prob_danger=0.97
+        )
+        a1 = Alert(
+            device_id="ESP32-NODE-02",
+            timestamp=now_utc,
+            risk_label="DANGER",
+            soil=88.0,
+            rain=92.0,
+            tilt=20.0,
+            turb=85.0,
+            message="High landslide risk detected.",
+            acknowledged=False,
+        )
+        db.add_all([r1, r2, a1])
+        db.commit()
+
+    fake_client = MagicMock()
+    monkeypatch.setattr(app_config, "SUPABASE_ENABLED", True)
+    monkeypatch.setattr(app_config, "SUPABASE_URL", "https://mock.supabase.co")
+    monkeypatch.setattr(app_config, "SUPABASE_SERVICE_KEY", "mock-key")
+    monkeypatch.setattr(supabase_sync, "_get_supabase_client", lambda: fake_client)
+    monkeypatch.setattr(export_to_supabase, "SessionLocal", session_factory)
+
+    summary = export_to_supabase.export_all()
+    assert summary == {"readings": 2, "latest": 2, "alerts": 1}
+
+    table_calls = [call.args[0] for call in fake_client.table.call_args_list]
+    assert table_calls == ["readings", "latest", "alerts"]
+
+    upsert_calls = fake_client.table.return_value.upsert.call_args_list
+    assert len(upsert_calls[0].args[0]) == 2
+    assert {row["device_id"] for row in upsert_calls[1].args[0]} == {"ESP32-NODE-01", "ESP32-NODE-02"}
+    assert all(row["online"] is False for row in upsert_calls[1].args[0])
+    assert upsert_calls[2].args[0][0]["device_id"] == "ESP32-NODE-02"
+    test_engine.dispose()
 
 
 
