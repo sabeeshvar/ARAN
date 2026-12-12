@@ -57,7 +57,6 @@ def export_all() -> dict[str, int]:
 
             reading_rows.append(
                 {
-                    "id": r.id,
                     "device_id": r.device_id,
                     "ts": ts_iso,
                     "soil": r.soil,
@@ -92,7 +91,6 @@ def export_all() -> dict[str, int]:
 
         alert_rows = [
             {
-                "id": a.id,
                 "ts": supabase_sync._iso_ts(a.timestamp),
                 "device_id": a.device_id,
                 "risk_label": a.risk_label,
@@ -110,7 +108,7 @@ def export_all() -> dict[str, int]:
         db.close()
 
     for batch in _chunks(reading_rows, BATCH_SIZE):
-        client.table("readings").upsert(batch, on_conflict="id").execute()
+        client.table("readings").upsert(batch, on_conflict="device_id,ts").execute()
 
     if latest_by_device:
         client.table("latest").upsert(
@@ -118,7 +116,7 @@ def export_all() -> dict[str, int]:
         ).execute()
 
     for batch in _chunks(alert_rows, BATCH_SIZE):
-        client.table("alerts").upsert(batch, on_conflict="id").execute()
+        client.table("alerts").upsert(batch, on_conflict="device_id,ts").execute()
 
     return {
         "readings": len(reading_rows),

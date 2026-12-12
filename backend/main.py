@@ -366,7 +366,7 @@ def acknowledge_alert(
     db.commit()
     db.refresh(alert)
     if config.SUPABASE_ENABLED:
-        background_tasks.add_task(_run_cloud_task, supabase_sync.ack_alert, alert.id)
+        background_tasks.add_task(_run_cloud_task, supabase_sync.ack_alert, _alert_dict(alert))
     if config.FIREBASE_ENABLED:
         background_tasks.add_task(_run_cloud_task, firebase_sync.push_alert, _alert_dict(alert))
     return alert

@@ -110,7 +110,6 @@ def sync_reading(reading: Any, prediction: Any = None) -> bool:
             last_ts = _last_reading_sync.get(device_id)
             if last_ts is not None and (now - last_ts) < READINGS_INTERVAL_SEC:
                 return False
-            _last_reading_sync[device_id] = now
 
         p_normal, p_watch, p_danger = _extract_probs(reading, prediction)
         risk_label = _attr(prediction, "risk_label") or _attr(reading, "risk_label")
@@ -118,8 +117,8 @@ def sync_reading(reading: Any, prediction: Any = None) -> bool:
         if confidence is None:
             confidence = _attr(reading, "confidence")
 
+        # Let Postgres generate `id` so ephemeral SQLite resets cannot collide.
         row = {
-            "id": _attr(reading, "id"),
             "device_id": device_id,
             "ts": _iso_ts(_attr(reading, "timestamp") or _attr(reading, "ts")),
             "soil": _attr(reading, "soil"),
@@ -136,6 +135,8 @@ def sync_reading(reading: Any, prediction: Any = None) -> bool:
             "p_danger": p_danger,
         }
         client.table("readings").insert(row).execute()
+        with _state_lock:
+            _last_reading_sync[device_id] = time.monotonic()
         return True
     except Exception as exc:
         logger.warning("Supabase sync_reading skipped (%s)", type(exc).__name__)
@@ -187,8 +188,8 @@ def insert_alert(alert: Any) -> bool:
 
         ack = bool(_attr(alert, "acknowledged", False))
         ack_at = _attr(alert, "acknowledged_at")
+        # Let Postgres generate `id` so ephemeral SQLite resets cannot collide.
         row = {
-            "id": _attr(alert, "id"),
             "ts": _iso_ts(_attr(alert, "timestamp") or _attr(alert, "ts")),
             "device_id": _attr(alert, "device_id"),
             "risk_label": _attr(alert, "risk_label"),
@@ -207,19 +208,33 @@ def insert_alert(alert: Any) -> bool:
         return False
 
 
-def ack_alert(alert_id: int) -> bool:
-    """Update acknowledgement status on an existing Supabase `alerts` row."""
+def ack_alert(
+    alert_or_id: Any, *, device_id: str | None = None, timestamp: Any = None
+) -> bool:
+    """Acknowledge a Supabase alert row reliably via (device_id, ts), falling back to id."""
     try:
         client = _get_supabase_client()
         if client is None:
             return False
 
-        client.table("alerts").update(
-            {
-                "acknowledged": True,
-                "acknowledged_at": datetime.now(timezone.utc).isoformat(),
-            }
-        ).eq("id", alert_id).execute()
+        dev = device_id if device_id is not None else _attr(alert_or_id, "device_id")
+        ts_val = (
+            timestamp
+            if timestamp is not None
+            else (_attr(alert_or_id, "timestamp") or _attr(alert_or_id, "ts"))
+        )
+        update_payload = {
+            "acknowledged": True,
+            "acknowledged_at": datetime.now(timezone.utc).isoformat(),
+        }
+        query = client.table("alerts").update(update_payload)
+        if dev is not None and ts_val is not None:
+            query.eq("device_id", str(dev)).eq("ts", _iso_ts(ts_val)).execute()
+        else:
+            row_id = alert_or_id if isinstance(alert_or_id, int) else _attr(alert_or_id, "id")
+            if row_id is None:
+                return False
+            query.eq("id", row_id).execute()
         return True
     except Exception as exc:
         logger.warning("Supabase ack_alert skipped (%s)", type(exc).__name__)
