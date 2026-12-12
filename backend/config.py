@@ -34,7 +34,11 @@ MODEL_PATH = Path(os.getenv("MODEL_PATH", str(PROJECT_ROOT / "ml" / "model.jobli
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
 CORS_ORIGINS = _origins_from_env()
-DASHBOARD_URL = os.getenv("DASHBOARD_URL", "http://127.0.0.1:8000").strip()
+DASHBOARD_URL = (
+    os.getenv("DASHBOARD_URL", "").strip()
+    or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    or "http://127.0.0.1:8000"
+)
 API_KEY = os.getenv("API_KEY", "").strip()
 REQUIRE_API_KEY = _bool_from_env(
     "REQUIRE_API_KEY", default=(ENVIRONMENT == "production")

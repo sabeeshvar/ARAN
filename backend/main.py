@@ -505,8 +505,23 @@ def system_info(db: Session = Depends(get_db)):
 
 
 @app.get("/api/health")
-def health_check():
-    return {"status": "ok", "service": "aran-api"}
+def health_check(db: Session = Depends(get_db)):
+    """Verify database connectivity and ML model availability."""
+    try:
+        db.execute(text("SELECT 1"))
+        model_info = get_model_info()
+    except Exception as exc:
+        logger.warning("Health check failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "error", "service": "aran-api"},
+        ) from exc
+    return {
+        "status": "ok",
+        "service": "aran-api",
+        "database": "ok",
+        "model": model_info.get("model_type", "ready"),
+    }
 
 
 app.mount(
