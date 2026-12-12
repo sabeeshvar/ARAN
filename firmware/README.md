@@ -26,8 +26,8 @@ Firmware for the **ESP32 DevKit v1 (30-pin)** landslide monitoring node (`firmwa
   - `Adafruit SSD1306`
   - `Adafruit GFX Library` (and `Adafruit BusIO` dependency)
 - **Built-in ESP32 core libraries used (no external WiFiManager library required):**
-  - `Wire`, `WiFi`, `WiFiMulti`, `WebServer`, `DNSServer`, `Preferences`, `HTTPClient`
-  - Uses a built-in `DNSServer` + `WebServer` captive portal instead of external `WiFiManager` to avoid port-80 `WebServer` conflicts with the offline `ARAN` dashboard while keeping LEDs, buzzer, and OLED non-blocking.
+  - `Wire`, `WiFi`, `WiFiMulti`, `WebServer`, `DNSServer`, `Preferences`, `HTTPClient`, `Ticker`
+  - Uses a built-in `DNSServer` + `WebServer` captive portal instead of external `WiFiManager` to avoid port-80 `WebServer` conflicts with the offline `ARAN` dashboard, plus a `50 ms` `Ticker` so LEDs, buzzer, and the mute button stay responsive even during Wi-Fi scans.
 
 ## Finding `SERVER_URL` & Opening Port 8000 on Windows
 
@@ -67,8 +67,8 @@ If none of the saved (NVS) or `secrets.h` networks connects within `15 s` at boo
 
 1. On your phone or laptop, connect to Wi-Fi network **`ARAN-Setup`** with password **`aran1234`**.
 2. Wait for the captive portal popup, or open **`http://192.168.4.1`** in a browser.
-3. Choose a scanned 2.4 GHz network from the dropdown (or enter an SSID manually), enter its Wi-Fi password, and optionally override **`Backend Server URL`** (`http://192.168.x.x:8000` or `https://...`).
-4. Click **Save & Connect**. The ESP32 stores the Wi-Fi credentials and server URL override in NVS (`Preferences` namespace `aran-cfg`), connects immediately, and reuses them on every future boot.
+3. Choose a scanned 2.4 GHz network from the dropdown (or enter an SSID manually), enter its Wi-Fi password, and optionally override **`Backend Server URL`** (`http://192.168.x.x:8000` or `https://...`) and **`Device ID`** (default from `secrets.h`).
+4. Click **Save & Connect**. The ESP32 stores the Wi-Fi credentials, server URL, and device ID override in NVS (`Preferences` namespace `aran-cfg`), connects immediately, and reuses them on every future boot.
 
 ### Captive-Portal Limitations
 

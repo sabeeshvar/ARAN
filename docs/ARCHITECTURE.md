@@ -14,7 +14,7 @@ flowchart LR
   API --> DB[("SQLite Database\naran.db")]
   API -->|BackgroundTasks\n5s readings / live latest| SB[("Supabase Postgres\n+ Realtime")]
   DB --> DASH["Control-Room Dashboard\n(Local Polling / Cloud Mode)"]
-  SB -->|Realtime onSnapshot| DASH
+  SB -->|Realtime postgres_changes| DASH
   API -->|New DANGER Alert\n30s cooldown + Recovery| TG["Telegram Bot API\n(Alert & Recovery)"]
 ```
 
@@ -25,7 +25,7 @@ flowchart LR
    - Local threshold rules (`soil >= 70%`, `rain >= 50%`, `tilt >= 5°`, `turb >= 60%`) immediately drive the Green/Yellow/Red LEDs, active buzzer (with mute button on GPIO 13), and SSD1306 OLED (`0x3C`) even if Wi-Fi is down.
 2. **Wireless Ingestion (`POST /api/readings`):**
    - Every `2 s`, the ESP32 posts a JSON payload containing `device_id`, `soil`, `rain`, `tilt`, `turb`, plus optional health metrics (`rssi`, `free_heap`, `uptime_s`) and `X-API-Key` header.
-   - If Wi-Fi cannot connect within `15 s` at boot, the ESP32 starts a local fallback AP (`SSID: ARAN`, `192.168.4.1`).
+   - If no saved or known Wi-Fi (`WIFI1`–`WIFI4`) connects within `15 s` at boot, the ESP32 launches the **`ARAN-Setup`** captive portal (`192.168.4.1`, saving SSID/password/`SERVER_URL`/`DEVICE_ID` to NVS), with a one-click switch (and 5-minute idle fallback) to the offline **`ARAN`** AP dashboard.
 3. **ML Inference & Local Persistence (FastAPI + SQLite):**
    - FastAPI validates ranges using Pydantic (`ReadingCreate`) and runs `predict_risk()` + `predict_probabilities()` using the Random Forest artifact (`ml/model.joblib`).
    - The reading and class probabilities (`NORMAL`, `WATCH`, `DANGER`) are saved in `aran.db` (`readings` and `predictions` tables).
@@ -52,6 +52,6 @@ flowchart LR
 | `GET` | `/api/model-info` | Return model type, test accuracy, confusion matrix, and feature importance |
 | `GET` | `/api/system-info` | Return API health, SQLite database size, and row counts |
 | `GET` | `/api/demo` | Return a non-persisted synthetic demo reading scored by the real ML model |
-| `POST` | `/api/telegram/test` | Send a manual test message to Telegram (protected by `X-API-Key` header) |
+| `POST` | `/api/telegram/test` | Send a manual test message to Telegram (allowed from localhost `127.0.0.1` / `::1`; `X-API-Key` required otherwise) |
 | `GET` | `/api/health` | Basic API health check (`{"status": "ok"}`) |
 | `GET` | `/` & `/history` | Serve the control-room dashboard and historical archive pages |

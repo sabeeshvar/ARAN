@@ -1,6 +1,6 @@
 # ARAN - IoT-Based Landslide Monitoring and Wireless Alert System
 
-ARAN is an IoT-based landslide monitoring and wireless alert system that collects ESP32 slope-sensor readings (`soil`, `rain`, `tilt`, `turb`), estimates landslide risk (`NORMAL`, `WATCH`, `DANGER`) with a Random Forest classifier, stores readings and alerts in SQLite with optional Firebase Firestore sync, and presents live telemetry and historical trends in a responsive control-room web dashboard.
+ARAN is an IoT-based landslide monitoring and wireless alert system that collects ESP32 slope-sensor readings (`soil`, `rain`, `tilt`, `turb`), estimates landslide risk (`NORMAL`, `WATCH`, `DANGER`) with a Random Forest classifier, stores readings and alerts in SQLite with Supabase Postgres/Realtime sync and Telegram alerts (plus optional legacy Firestore sync), and presents live telemetry and historical trends in a responsive control-room web dashboard.
 
 > **Important (Synthetic ML Data):** `ml/train.py` generates a synthetic starter dataset (`ml/data.csv`) from illustrative rules and added label noise. The included Random Forest model (`ml/model.joblib`) is trained on this synthetic dataset and is not field evidence. Replace `ml/data.csv` with labeled readings from your experiment, retrain, and validate before any real-world deployment.
 
@@ -43,8 +43,15 @@ ARAN/
 │   ├── app.js             # Live polling, gauges, wires, alerts, Demo/Cloud modes
 │   ├── supabase-config.js # Public Supabase URL & Publishable key for Cloud Mode
 │   └── firebase-config.js # Legacy Firebase web config
+├── firmware/
+│   ├── ARAN_ESP32/
+│   │   ├── ARAN_ESP32.ino  # ESP32 node firmware (WiFiMulti, captive portal, OLED/LEDs/buzzer)
+│   │   └── secrets.h.example
+│   └── README.md          # Wiring table, libraries, portal setup & flashing guide
 ├── scripts/
-│   └── export_to_supabase.py # Idempotent SQLite-to-Supabase backfill script
+│   ├── export_to_supabase.py # Idempotent SQLite-to-Supabase backfill script
+│   ├── show_ip.ps1        # Print Windows LAN IPv4 address for SERVER_URL
+│   └── open_firewall.ps1  # Add Windows Firewall inbound rule for TCP 8000
 ├── docs/                  # Architecture, ML report, calibration, demo, viva Q&A, BOM
 ├── ml/
 │   ├── __init__.py
@@ -54,7 +61,8 @@ ARAN/
 ├── simulator/
 │   └── simulate.py        # ESP32 sensor simulator (NORMAL / WATCH / DANGER cycle)
 ├── tests/
-│   └── test_api.py        # API, ML, alert-throttling, and Firebase sync tests
+│   ├── conftest.py        # Pytest isolation from real cloud & Telegram credentials
+│   └── test_api.py        # API, ML E2E, auth, simulator, export, and mocked cloud tests
 ├── .env.example           # Example environment variable names/defaults
 ├── .gitignore
 ├── requirements.txt
@@ -100,7 +108,7 @@ python scripts/export_to_supabase.py
    - `TELEGRAM_BOT_TOKEN`
    - `TELEGRAM_CHAT_ID`
    - `DASHBOARD_URL` (e.g. `http://127.0.0.1:8000`)
-   - `API_KEY` (required as `X-API-Key` for `POST /api/telegram/test` and the **Send test alert** button)
+   - `API_KEY` (required as `X-API-Key` on `POST /api/readings` when set; on `POST /api/telegram/test` and the **Send test alert** button, direct localhost `127.0.0.1` / `::1` requests are allowed without the header while remote clients require `X-API-Key`)
 
 ## Setup Steps (Windows)
 
@@ -150,11 +158,12 @@ python ml/train.py
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/readings` | Store sensor reading, run ML prediction, throttle `DANGER` alerts (1 per 30s/device), and sync to Firestore |
+| `POST` | `/api/readings` | Store sensor reading, run ML prediction, throttle `DANGER` alerts (1 per 30s/device), mirror to Supabase, and send Telegram alerts |
 | `GET` | `/api/latest` | Most recent reading, prediction, and class probabilities |
 | `GET` | `/api/readings?limit=100&from=&to=` | Reading history with optional ISO-8601 filters |
 | `GET` | `/api/alerts` | Recent `DANGER` alert history with sensor snapshots |
-| `PATCH` | `/api/alerts/{id}/acknowledge` | Acknowledge an alert and sync status to Firestore |
+| `PATCH` | `/api/alerts/{id}/acknowledge` | Acknowledge an alert and sync status to Supabase |
+| `POST` | `/api/telegram/test` | Send a manual Telegram test alert (open on localhost; `X-API-Key` required remotely) |
 | `GET` | `/api/export.csv` | Download readings and predictions as CSV |
 | `GET` | `/api/model-info` | Model type, test accuracy, confusion matrix, and feature importance |
 | `GET` | `/api/system-info` | API health, SQLite DB size, and record counts |

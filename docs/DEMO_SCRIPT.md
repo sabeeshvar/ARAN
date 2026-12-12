@@ -20,7 +20,7 @@ Use this step-by-step checklist during your ECE mini-project review so the entir
 
 ## Minute 1:00 – 2:00 | Power ESP32 & Show Normal Baseline
 1. Power the ESP32 via USB (place it flat on the table so the boot tilt baseline is `0.0°`).
-2. Wait `~5 s` for Wi-Fi connection; show the OLED displaying `ARAN SAFE`, `WiFi:OK SRV:OK`.
+2. Wait `~5–15 s` for Wi-Fi connection (`WiFiMulti` tries NVS-saved Wi-Fi plus `WIFI1`–`WIFI4`); show the OLED displaying `ARAN SAFE`, sensor percentages, **`SSID:...`**, **`IP:...`**, and **`RSSI:...dBm SRV:OK`**.
 3. On the laptop dashboard:
    - `NODE_01` and `WI-FI` turn **`ONLINE`**.
    - Glowing packet dots travel along the coloured wires to the `EDGE COMPUTE HUB`.
@@ -53,8 +53,8 @@ Use this step-by-step checklist during your ECE mini-project review so the entir
 ## Emergency Fallbacks (If Network Fails During Viva)
 
 ### Fallback A: Campus Wi-Fi Blocks Device-to-Laptop Traffic
-- Wait `15 s` after powering the ESP32 with Wi-Fi unreachable; it automatically starts **AP Mode** (`SSID: ARAN`, `Password: aran1234`).
-- Connect your phone/laptop to Wi-Fi **`ARAN`** and open **`http://192.168.4.1`** to show live sensor values, risk state, and hardware LEDs/buzzer working standalone.
+- Wait `15 s` after powering the ESP32 with Wi-Fi unreachable; it automatically starts the **`ARAN-Setup`** captive portal (`Password: aran1234`, `http://192.168.4.1`).
+- From the portal you can switch to your phone hotspot immediately (saving SSID/password/`SERVER_URL` in NVS) OR click **Use Offline Sensor Dashboard (AP: ARAN)** (or open `/dashboard`) to switch to the **`ARAN`** AP (`Password: aran1234`, `http://192.168.4.1`) showing live sensor values, risk state, and hardware LEDs/buzzer working standalone.
 
 ### Fallback B: Hardware Sensor Loose or Laptop Offline
 - Toggle **`DEMO MODE`** in the dashboard header to stream real Random Forest predictions via `/api/demo` (clearly marked with yellow **`DEMO DATA`** badges), or run `.\venv\Scripts\python.exe simulator\simulate.py` on the laptop to demonstrate the full FastAPI + SQLite + Supabase + Telegram pipeline.

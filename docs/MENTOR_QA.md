@@ -24,7 +24,7 @@
    `INPUT_PULLUP` enables the ESP32's internal pull-up resistor, keeping the pin `HIGH` until pressed to `GND`, avoiding an external resistor and floating noise.
 
 8. **What happens if Wi-Fi goes down in the field?**
-   The ESP32 is non-blocking: LEDs, OLED, buzzer, and local rule checks continue running every `250 ms`. If Wi-Fi fails for `15 s` at boot, it launches an AP dashboard at `192.168.4.1`.
+   The ESP32 hardware safety path (`250 ms` sampling, LEDs, OLED, `50 ms` `Ticker` buzzer/mute button) keeps running non-blocking. If no known/saved network connects within `15 s` at boot, it starts the `ARAN-Setup` captive portal (`192.168.4.1`) to configure new credentials or switch to the offline `ARAN` sensor dashboard AP.
 
 ### Machine Learning
 
@@ -64,7 +64,7 @@
     In Cloud Mode, the browser uses `supabase-js` v2 with the public Publishable key to fetch initial data and subscribe to Supabase Realtime changes on `latest` and `alerts`.
 
 20. **How do you protect API keys and credentials in the repository?**
-    All secrets live in `.env` and `secrets/`, which are listed in `.gitignore`. Only `.env.example`, `secrets.h.example`, and public client configs are committed, and `POST /api/telegram/test` requires an `X-API-Key` header.
+    All secrets live in `.env`, `secrets/`, and git-ignored `firmware/ARAN_ESP32/secrets.h`. Only `.env.example`, `secrets.h.example`, and public client keys are committed; `POST /api/readings` requires `X-API-Key` when `API_KEY` is set, and `POST /api/telegram/test` requires `X-API-Key` for non-local clients while permitting direct localhost dashboard tests.
 
 ### Operations & Testing
 
@@ -78,7 +78,7 @@
     Send `rebase` over Serial or press the ESP32 `EN/RST` button while holding the sensor at its resting slope angle.
 
 24. **How do you test the backend without real hardware?**
-    Using `simulator/simulate.py` (which cycles `NORMAL` → `WATCH` → `DANGER` every 30 s), **DEMO MODE** in the dashboard header, and 18 `pytest` unit/API tests with mocked cloud/Telegram clients.
+    Using `simulator/simulate.py` (which cycles `NORMAL` → `WATCH` → `DANGER` every 30 s), **DEMO MODE** in the dashboard header, and 22 `pytest` tests covering unmocked ML integration, API validation, alert throttling, simulator phases, Supabase export, and mocked cloud/Telegram clients.
 
 25. **What future improvements would you make for real deployment?**
     Add solar + LiFePO4 battery with deep-sleep duty cycling, LoRaWAN/GSM backhaul where Wi-Fi is unavailable, weatherproof IP65 enclosures, and retraining the Random Forest on multi-month physical testbed readings.
